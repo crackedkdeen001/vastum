@@ -14,7 +14,7 @@ REGISTER = {
     "facility_name": "Demo General Hospital, Lagos",
     "full_name": "Ada Admin",
     "email": "Ada@Example.com",
-    "password": "s3cure-password",
+    "password": "S3cure-password",
 }
 
 

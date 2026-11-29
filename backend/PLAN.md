@@ -56,7 +56,7 @@ Tests are grouped by category. Run one group with `uv run pytest tests/<group>`.
 | Folder | What it covers | Tests |
 |---|---|---|
 | `tests/core/` | App plumbing and BE-0 conventions: config (Render URL normalisation, secrets), CORS, error shape, health, pagination, log redaction and app logging | 25 |
-| `tests/auth/` | Register, login, refresh, `/me`, token rules (BE-AUTH, BE-API-01…04), and invites: invite, preview, accept, status (BE-API-05/05a–c) | 43 |
+| `tests/auth/` | Register, login, refresh, `/me`, token rules, password policy (BE-AUTH, BE-API-01…04), and invites: invite, preview, accept, status (BE-API-05/05a–c) | 63 |
 | `tests/catalogue/` | Departments, items, suppliers: CRUD, soft delete, versions / `STALE_VERSION`, tenancy, permissions (BE-API-06…08) | 54 |
 | `tests/ledger/` | Stock events and rules: stock in, usage/waste, count adjust, transfer, reversal, idempotency, the events and stock APIs, immutability, Phase 2 regressions (BE-RULE, BE-API-10…15) | 106 |
 | `tests/mail/` | Outgoing email: outbox worker, Resend client against a mocked API, backoff schedule (BE-MAIL) | 34 |
@@ -226,6 +226,8 @@ Deploying to Render is covered in [`README.md`](./README.md#deploy-on-render).
 - BE-DM-15 (`invitation`) and BE-DM-16 (`email_outbox`).
 - New BE-MAIL-01…08 section.
 - Error codes `INVITE_INVALID` and `INVITE_EXPIRED`.
+
+**Password policy (BE-AUTH-01):** 8+ characters with an uppercase letter, a lowercase letter, a number and a special character, on register and accept-invite (not login). One shared `NewPassword` type in `app/schemas/auth.py`. 422 messages list what's missing, e.g. "Password needs an uppercase letter and a number". Tests: `tests/auth/test_password_policy.py`.
 
 **Regressions fixed (found live):**
 - A second app instance without `RESEND_API_KEY` kept pushing due emails a minute into the future, starving the instance that could send them. Unconfigured workers now leave rows untouched (BE-MAIL-05 updated).

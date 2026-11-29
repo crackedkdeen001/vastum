@@ -77,7 +77,7 @@ stock\_event.source also takes DB\_SYNC for rows brought in by a db\_connection.
 
 | ID | Rule |
 | --- | --- |
-| BE-AUTH-01 | Email + password login returns a short-lived access token (15 min) and a long-lived refresh token (30 days). Passwords are hashed with a slow, salted algorithm |
+| BE-AUTH-01 | Email + password login returns a short-lived access token (15 min) and a long-lived refresh token (30 days). Passwords are hashed with a slow, salted algorithm. Password policy, applied wherever a password is set (register, accept-invite) but never on login: at least 8 characters (max 128) with at least one uppercase letter, one lowercase letter, one number and one special character (any character that is not a letter or digit, including spaces). A weak password returns VALIDATION\_ERROR on field password with a message listing what is missing |
 | BE-AUTH-02 | Refresh tokens let an offline device keep its session; the client refreshes on reconnect before pushing events |
 | BE-AUTH-03 | The first user to register creates the facility and becomes admin. Admins invite others by email with a role |
 | BE-AUTH-04 | Events logged offline keep the user\_id of whoever was signed in when they were logged, even if the token expired before sync |

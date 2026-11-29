@@ -35,7 +35,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="Vastum API", version="0.1.0", lifespan=_lifespan(settings))
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=settings.cors_origin_list,
+        allow_origins=settings.cors_origins,
         allow_credentials=False,  # bearer tokens, no cookies
         allow_methods=["*"],
         allow_headers=["*"],
