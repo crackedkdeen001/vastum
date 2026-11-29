@@ -1,6 +1,6 @@
 import uuid
 from datetime import date
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
@@ -38,7 +38,8 @@ class EventIn(BaseModel):
 
 
 class BulkIn(BaseModel):
-    events: list[EventIn] = Field(max_length=200)
+    # Raw on purpose: each event is validated on its own (BE-API-11, BE-SYNC-01).
+    events: list[Any] = Field(max_length=200)
 
 
 class EventOut(ORMModel):
@@ -63,6 +64,7 @@ class EventOut(ORMModel):
     status: Status
     reject_reason: str | None
     warnings: list[str]
+    clock_skew: bool
     waste_value_kobo: int | None = None
 
 
@@ -71,7 +73,7 @@ class EventsOut(BaseModel):
 
 
 class BulkResult(BaseModel):
-    id: uuid.UUID
+    id: uuid.UUID | None  # None when the event's id could not be read
     status: Status
     reject_reason: str | None
 

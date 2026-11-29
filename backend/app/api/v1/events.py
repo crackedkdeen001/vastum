@@ -16,7 +16,6 @@ from app.models.user import User
 from app.schemas.events import (
     BulkIn,
     BulkOut,
-    BulkResult,
     EventIn,
     EventOut,
     EventsOut,
@@ -24,7 +23,14 @@ from app.schemas.events import (
     ReverseIn,
     Status,
 )
-from app.services.ledger import LAGOS, Actor, apply_event, reversal_problem, waste_values
+from app.services.ledger import (
+    LAGOS,
+    Actor,
+    apply_event,
+    reversal_problem,
+    serialize_events,
+)
+from app.services.sync import apply_batch
 
 router = APIRouter(tags=["events"])
 log = logging.getLogger(__name__)
@@ -44,10 +50,7 @@ def _actor(user: User) -> Actor:
     return Actor(user_id=user.id, facility_id=user.facility_id, role=user.role)
 
 
-async def serialize(db: AsyncSession, events: list[StockEvent]) -> list[EventOut]:
-    values = await waste_values(db, events)
-    return [EventOut.model_validate(e).model_copy(update={"waste_value_kobo": values.get(e.id)})
-            for e in events]
+serialize = serialize_events
 
 
 @router.post("/events", status_code=201, response_model=EventsOut)
@@ -62,26 +65,8 @@ async def log_event(body: EventIn, response: Response, user: User = CanLog,
 
 @router.post("/events/bulk", response_model=BulkOut)
 async def log_events_bulk(body: BulkIn, user: User = CanLog, db: AsyncSession = Depends(get_db)):
-    actor = _actor(user)
-    results: dict[int, BulkResult] = {}
-    # Applied in occurred_at order (BE-RULE-07); results returned in input order.
-    order = sorted(range(len(body.events)), key=lambda i: body.events[i].occurred_at)
-    for i in order:
-        data = body.events[i]
-        try:
-            result = await apply_event(db, actor, data)
-            await db.commit()  # each event commits on its own (BE-SYNC-07)
-            first = result.events[0]
-            results[i] = BulkResult(id=data.id, status=first.status,
-                                    reject_reason=first.reject_reason)
-        except AppError as exc:
-            await db.rollback()
-            results[i] = BulkResult(id=data.id, status="REJECTED", reject_reason=exc.code)
-        except Exception:
-            await db.rollback()
-            log.exception("bulk event %s failed", data.id)
-            results[i] = BulkResult(id=data.id, status="REJECTED", reject_reason="INTERNAL_ERROR")
-    return BulkOut(results=[results[i] for i in range(len(body.events))])
+    """BE-API-11: same per-event validation and ordering as sync push."""
+    return BulkOut(results=await apply_batch(db, _actor(user), body.events))
 
 
 def _start(value: date | datetime) -> datetime:
@@ -142,7 +127,7 @@ async def reverse_event(event_id: uuid.UUID, body: ReverseIn, user: User = CanLo
     actor = _actor(user)
     now = datetime.now(UTC)
     original = await db.get(StockEvent, event_id)
-    problem = await reversal_problem(db, original, actor, body.note, now)
+    problem = await reversal_problem(db, original, actor, body.note, now, as_of=now)
     if problem:
         status_code, message = _REVERSAL_ERRORS[problem]
         raise AppError(problem, message, status=status_code)
