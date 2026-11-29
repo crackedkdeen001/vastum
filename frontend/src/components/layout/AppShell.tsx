@@ -90,7 +90,7 @@ function Sidebar({
       <div className="space-y-3 border-t border-divider-subtle px-4 py-4">
         <AppSyncBadge />
         <div className="flex items-center justify-between gap-2">
-          <span className="truncate text-sm text-ink">{user?.name}</span>
+          <span className="truncate text-sm text-ink">{user?.fullName}</span>
           <button
             onClick={onSignOut}
             className="shrink-0 rounded-lg p-1.5 text-text-muted transition-colors hover:bg-bg hover:text-critical"

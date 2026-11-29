@@ -9,7 +9,15 @@ import { Button } from '@/components/ui/Button'
 import { Input, Label } from '@/components/ui/Input'
 import { useAuthStore } from '@/stores/authStore'
 import { api } from '@/api/client'
-import type { AuthUser, Role } from '@/stores/authStore'
+import type { Role } from '@/stores/authStore'
+
+interface UserOut {
+  id: string
+  facility_id: string
+  full_name: string
+  email: string
+  role: Role
+}
 
 const schema = z.object({
   email:    z.string().email('Enter a valid email'),
@@ -19,8 +27,7 @@ const schema = z.object({
 type FormValues = z.infer<typeof schema>
 
 interface LoginResponse {
-  user: AuthUser
-  role: Role
+  user: UserOut
   access_token: string
   refresh_token: string
 }
@@ -47,8 +54,13 @@ export default function LoginPage() {
         email:    values.email,
         password: values.password,
       })
-      setAuth(res.user, res.role, res.access_token, res.refresh_token)
-      navigate(from ?? roleHome(res.role), { replace: true })
+      setAuth(
+        { id: res.user.id, fullName: res.user.full_name, email: res.user.email, facilityId: res.user.facility_id },
+        res.user.role,
+        res.access_token,
+        res.refresh_token,
+      )
+      navigate(from ?? roleHome(res.user.role), { replace: true })
     } catch (err) {
       setServerError(err instanceof Error ? err.message : 'Invalid email or password.')
     }

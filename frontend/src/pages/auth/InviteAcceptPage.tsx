@@ -11,10 +11,36 @@ import { PasswordChecklist, checkPassword, isPasswordValid } from '@/components/
 import { LoadingSkeleton, ErrorState } from '@/components/ui/ScreenStates'
 import { useAuthStore } from '@/stores/authStore'
 import { api } from '@/api/client'
-import type { AuthUser, Role } from '@/stores/authStore'
+import type { Role } from '@/stores/authStore'
+
+// ─── API shapes ───────────────────────────────────────────────────────────────
+
+interface InvitePreviewOut {
+  email: string
+  role: Role
+  full_name: string | null
+  facility_name: string
+  expires_at: string
+}
+
+interface UserOut {
+  id: string
+  facility_id: string
+  full_name: string
+  email: string
+  role: Role
+}
+
+interface AcceptResponse {
+  user: UserOut
+  access_token: string
+  refresh_token: string
+}
+
+// ─── Form schema ──────────────────────────────────────────────────────────────
 
 const schema = z.object({
-  name:            z.string().min(2, 'Enter your full name'),
+  fullName:        z.string().min(2, 'Enter your full name'),
   password:        z.string().refine(
     p => isPasswordValid(checkPassword(p)),
     'Password does not meet all requirements'
@@ -27,17 +53,7 @@ const schema = z.object({
 
 type FormValues = z.infer<typeof schema>
 
-interface InviteDetails {
-  email: string
-  facility_name: string
-}
-
-interface AcceptResponse {
-  user: AuthUser
-  role: Role
-  access_token: string
-  refresh_token: string
-}
+// ─── Page ─────────────────────────────────────────────────────────────────────
 
 export default function InviteAcceptPage() {
   const [searchParams] = useSearchParams()
@@ -45,7 +61,7 @@ export default function InviteAcceptPage() {
   const setAuth = useAuthStore(s => s.setAuth)
   const token = searchParams.get('token')
 
-  const [invite, setInvite] = useState<InviteDetails | null>(null)
+  const [invite, setInvite] = useState<InvitePreviewOut | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [serverError, setServerError] = useState<string | null>(null)
 
@@ -59,7 +75,8 @@ export default function InviteAcceptPage() {
       setLoadError('Invalid invite link.')
       return
     }
-    api.public.post<InviteDetails>('/auth/invite/validate', { token })
+    // GET /auth/invites/{token} — token in path, no body
+    api.public.get<InvitePreviewOut>(`/auth/invites/${token}`)
       .then(setInvite)
       .catch(() => setLoadError('This invite link is invalid or has expired.'))
   }, [token])
@@ -68,13 +85,18 @@ export default function InviteAcceptPage() {
     if (!token) return
     setServerError(null)
     try {
-      const res = await api.public.post<AcceptResponse>('/auth/invite/accept', {
+      const res = await api.public.post<AcceptResponse>('/auth/accept-invite', {
         token,
-        name:     values.name,
-        password: values.password,
+        full_name: values.fullName,
+        password:  values.password,
       })
-      setAuth(res.user, res.role, res.access_token, res.refresh_token)
-      navigate(res.role === 'logger' ? '/log' : '/dashboard', { replace: true })
+      setAuth(
+        { id: res.user.id, fullName: res.user.full_name, email: res.user.email, facilityId: res.user.facility_id },
+        res.user.role,
+        res.access_token,
+        res.refresh_token,
+      )
+      navigate(res.user.role === 'logger' ? '/log' : '/dashboard', { replace: true })
     } catch (err) {
       setServerError(err instanceof Error ? err.message : 'Could not accept invite. Please try again.')
     }
@@ -110,15 +132,16 @@ export default function InviteAcceptPage() {
         <form onSubmit={handleSubmit(onSubmit)} noValidate className="space-y-4">
 
           <div className="space-y-1.5">
-            <Label htmlFor="name">Your full name</Label>
+            <Label htmlFor="fullName">Your full name</Label>
             <Input
-              id="name"
+              id="fullName"
               placeholder="Your name"
-              error={!!errors.name}
-              {...register('name')}
+              defaultValue={invite.full_name ?? ''}
+              error={!!errors.fullName}
+              {...register('fullName')}
             />
-            {errors.name && (
-              <p className="text-xs text-critical">{errors.name.message}</p>
+            {errors.fullName && (
+              <p className="text-xs text-critical">{errors.fullName.message}</p>
             )}
           </div>
 

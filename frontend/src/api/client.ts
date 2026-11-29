@@ -154,8 +154,10 @@ export const api = {
   delete: <T>(path: string, signal?: AbortSignal) =>
     request<T>(path, { method: 'DELETE', signal }),
 
-  // For token refresh and registration — no auth header
+  // For token refresh, registration, and invite validation — no auth header
   public: {
+    get: <T>(path: string) =>
+      request<T>(path, { method: 'GET', skipAuth: true }),
     post: <T>(path: string, body?: unknown) =>
       request<T>(path, { method: 'POST', body, skipAuth: true }),
   },

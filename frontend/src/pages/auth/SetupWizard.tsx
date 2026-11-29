@@ -208,7 +208,10 @@ function InviteStep({ onFinish }: { onFinish: () => void }) {
   const onSubmit = async (values: InviteValues) => {
     const filled = values.invites.filter(inv => inv.email.trim())
     if (filled.length > 0) {
-      await api.post('/auth/invite/send', { invites: filled }).catch(() => {})
+      // POST /users/invite once per person — backend takes single invites
+      await Promise.allSettled(
+        filled.map(inv => api.post('/users/invite', { email: inv.email, role: inv.role }))
+      )
     }
     onFinish()
   }
