@@ -1,0 +1,33 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    font-family: 'Plus Jakarta Sans', sans-serif;
+    background-color: #F4F7F7;
+    color: #0B1215;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    min-height: 100dvh;
+  }
+
+  /* Space Grotesk always gets tabular-nums — applied to all font-grotesk elements */
+  .font-grotesk {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@layer components {
+  /* Micro-label: JetBrains Mono, 11px, uppercase, 0.06em spacing */
+  .micro-label {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    line-height: 1.4;
+  }
+}
