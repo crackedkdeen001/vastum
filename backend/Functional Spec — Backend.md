@@ -37,12 +37,19 @@ All tables have id (UUID), created\_at and updated\_at unless stated. Required f
 | BE-DM-04 | item | facility\_id\*, name\*, category\* (drug, consumable, reagent, equipment, other), base\_unit\* (e.g. vial), pack\_size (units per pack), reorder\_level, lead\_time\_days\* (default 7), shelf\_life\_days, waste\_weight\_grams (per unit, for M6), is\_active\*, version\* (integer, for sync) |
 | BE-DM-05 | supplier | facility\_id\*, name\*, phone, is\_active\* |
 | BE-DM-06 | batch | facility\_id\*, item\_id\*, batch\_number\*, expiry\_date (required when item.category = drug), unit\_cost\_kobo\*, supplier\_id, received\_at\*. Unique on (facility\_id, item\_id, batch\_number) |
-| BE-DM-07 | stock\_event | id\* (client UUID), facility\_id\*, type\* (STOCK\_IN, USAGE, WASTE, COUNT\_ADJUST, TRANSFER, REVERSAL), item\_id\*, batch\_id, quantity\* (positive integer; direction comes from type), department\_id, to\_department\_id (TRANSFER only), waste\_reason (WASTE only: EXPIRED, DAMAGED, SPOILED, LOST, OVERSTOCK\_DISPOSAL), reverses\_event\_id (REVERSAL only), delta\_sign (COUNT\_ADJUST only: +1 or −1), group\_id (shared by events split across batches), note, occurred\_at\* (device time), recorded\_at\* (server time), user\_id\*, source\* (MANUAL, IMPORT), client\_device\_id, status\* (ACCEPTED, REJECTED), reject\_reason |
+| BE-DM-07 | stock\_event | id\* (client UUID), facility\_id\*, type\* (STOCK\_IN, USAGE, WASTE, COUNT\_ADJUST, TRANSFER, REVERSAL), item\_id\*, batch\_id, quantity\* (positive integer; direction comes from type; 0 allowed only for a zero-difference COUNT\_ADJUST, BE-RULE-02), department\_id, to\_department\_id (TRANSFER only), waste\_reason (WASTE only: EXPIRED, DAMAGED, SPOILED, LOST, OVERSTOCK\_DISPOSAL), reverses\_event\_id (REVERSAL only), delta\_sign (COUNT\_ADJUST only: +1 or −1), group\_id (shared by events split across batches), note, occurred\_at\* (device time), recorded\_at\* (server time), user\_id\*, source\* (MANUAL, IMPORT), client\_device\_id, status\* (ACCEPTED, REJECTED), reject\_reason |
 | BE-DM-08 | import\_job | facility\_id\*, file\_name\*, column\_mapping\* (JSON), status\* (PENDING, PREVIEWED, COMPLETED, FAILED), rows\_total, rows\_imported, rows\_rejected, errors (JSON list) |
 | BE-DM-09 | forecast | facility\_id\*, item\_id\*, week\_start\*, forecast\_qty\*, method\* (MOVING\_AVG, EXP\_SMOOTHING), generated\_at\* |
 | BE-DM-10 | recommendation | facility\_id\*, type\* (REORDER, EXPIRY\_RISK, WASTE\_ANOMALY, OVERSTOCK), item\_id, department\_id, title\*, explanation\*, evidence\* (JSON of computed numbers), estimated\_saving\_kobo, status\* (OPEN, DONE, DISMISSED), generated\_at\* |
-| BE-DM-11 | alert | facility\_id\*, type\* (LOW\_STOCK, NEAR\_EXPIRY, WASTE\_SPIKE), item\_id, message\*, is\_read\*, created\_at\* (Post-MVP) |
+| BE-DM-11 | alert | facility\_id\*, type\* (LOW\_STOCK, NEAR\_EXPIRY, WASTE\_SPIKE, CONNECTION\_FAILING, STOCK\_CONFLICT), item\_id, connection\_id, message\*, is\_read\*, created\_at\*. Table is MVP: CONNECTION\_FAILING is raised by BE-IMP-12 and STOCK\_CONFLICT by BE-RULE-07. LOW\_STOCK, NEAR\_EXPIRY and WASTE\_SPIKE alerts and the in-app alerts screen (F8) remain Post-MVP |
 | BE-DM-12 | sync\_cursor | Server-side monotonically increasing sequence number attached to every changed row (catalogue rows and events), used by pull sync |
+
+| ID | Entity | Fields |
+| --- | --- | --- |
+| BE-DM-13 | db\_connection | facility\_id\*, name\*, db\_type\* (POSTGRESQL, MYSQL), host\*, port\*, database\_name\*, username\*, password\_encrypted\* (encrypted at rest, never returned by the API), source\_table\*, column\_mapping\* (JSON, same targets as BE-IMP-02), cursor\_column\* (a column that only increases, e.g. updated\_at or an auto-increment id), last\_cursor\_value, sync\_interval\_minutes\* (min 60, default 360), status\* (ACTIVE, PAUSED, FAILING), last\_sync\_at, last\_error |
+| BE-DM-14 | sync\_run | connection\_id\*, started\_at\*, finished\_at, rows\_read, rows\_imported, rows\_rejected, errors (JSON list, first 100), status\* (RUNNING, SUCCEEDED, FAILED) |
+
+stock\_event.source also takes DB\_SYNC for rows brought in by a db\_connection.
 
 **Not stored:** on-hand stock. It is always derived from stock\_event (BE-RULE-01).
 
@@ -51,12 +58,12 @@ All tables have id (UUID), created\_at and updated\_at unless stated. Required f
 | ID | Rule |
 | --- | --- |
 | BE-RULE-01 | On-hand per batch = sum of STOCK\_IN + positive COUNT\_ADJUST − USAGE − WASTE − negative COUNT\_ADJUST, over ACCEPTED events, with REVERSALs cancelling the event they reverse. On-hand per item = sum over its batches. TRANSFER moves stock between departments and does not change facility on-hand |
-| BE-RULE-02 | COUNT\_ADJUST carries the counted quantity; the server converts it to a signed difference from current on-hand and stores the difference in quantity plus a sign field (delta\_sign: +1 or −1) |
+| BE-RULE-02 | COUNT\_ADJUST carries the counted quantity (0 or more); the server converts it to a signed difference from current on-hand and stores the difference in quantity plus a sign field (delta\_sign: +1 or −1). With batch\_id the count is for that batch. Without batch\_id it is an item-level count against item on-hand: a shortfall is removed from batches in FEFO order (split events sharing a group\_id, as BE-RULE-03), a surplus is added to the most recently received batch, and the server writes an application log entry recording the item-level adjustment. A count equal to on-hand is stored as an ACCEPTED COUNT\_ADJUST with quantity 0 (an audit record that the count happened); this is the only event that may have quantity 0 |
 | BE-RULE-03 | Batch auto-pick: if USAGE or WASTE omits batch\_id, assign the batch with the earliest expiry that has stock (First-Expired-First-Out). Items without expiry use the earliest received\_at (FIFO). If one batch is not enough, split into several events, one per batch, sharing a group\_id |
 | BE-RULE-04 | Cost: every outgoing event is valued at its batch's unit\_cost\_kobo. Waste value = quantity × unit\_cost\_kobo. Spend = STOCK\_IN quantity × unit\_cost\_kobo |
 | BE-RULE-05 | Validation — reject (status REJECTED, keep the row, return reason) when: quantity ≤ 0; outgoing quantity > on-hand for that batch (code INSUFFICIENT\_STOCK); STOCK\_IN for a drug without expiry\_date (EXPIRY\_REQUIRED); WASTE without waste\_reason (REASON\_REQUIRED); item or department inactive or from another facility (INVALID\_REFERENCE); expiry\_date in the past on STOCK\_IN (EXPIRED\_ON\_ARRIVAL, warning only, still accepted) |
 | BE-RULE-06 | Idempotency: an event whose id already exists returns the stored result and creates nothing new |
-| BE-RULE-07 | Ordering: events are applied in occurred\_at order. A late-synced event that makes a later event invalid does not reject the later one; instead the server flags a STOCK\_CONFLICT on the item for admin review |
+| BE-RULE-07 | Ordering: events are applied in occurred\_at order. A late-synced event that makes a later event invalid does not reject the later one; instead the server flags a STOCK\_CONFLICT on the item for admin review by creating an alert (BE-DM-11, type STOCK\_CONFLICT, with item\_id) |
 | BE-RULE-08 | Reversal: only the user who logged the event or an admin can reverse it, within 30 days. A reversed event cannot be reversed again. Reversal requires a note |
 | BE-RULE-09 | Expired stock: a batch past its expiry\_date with on-hand > 0 is "expired on shelf". It counts toward expiry risk until a WASTE event with reason EXPIRED is logged |
 | BE-RULE-10 | Stockout event (for M4): a USAGE attempt rejected with INSUFFICIENT\_STOCK, or an item's on-hand reaching 0, counts as one stockout event per item per day |
@@ -81,7 +88,7 @@ All tables have id (UUID), created\_at and updated\_at unless stated. Required f
 | Reverse anyone's events | Yes | No | No |
 | View stock, history, analytics, recommendations | Yes | Yes | Yes |
 | Update recommendation status | Yes | No | No |
-| Run import, trigger AI re-run | Yes | No | No |
+| Run import, manage database connections, trigger AI re-run | Yes | No | No |
 
 ## BE-API. API contract
 
@@ -95,7 +102,7 @@ All paths are under /api/v1. All endpoints except auth require a bearer access t
 | BE-API-02 | POST /auth/login | email, password | user, access\_token, refresh\_token | Public |
 | BE-API-03 | POST /auth/refresh | refresh\_token | access\_token | Public |
 | BE-API-04 | GET /me | — | user with role and facility | All |
-| BE-API-05 | POST /users/invite | email, full\_name, role | user (pending) | Admin |
+| BE-API-05 | POST /users/invite | email, full\_name, role | { user, temporary\_password }. The one-time temporary password is shown once in this response, never stored in plain text, and passed on by the admin (MVP has no email sending) | Admin |
 | BE-API-06 | GET, POST /departments; PATCH /departments/{id} | name, is\_active | department | GET all; write Admin |
 | BE-API-07 | GET, POST /items; PATCH /items/{id} | item fields (BE-DM-04); GET supports ?search=&category= | item | GET all; write Admin |
 | BE-API-08 | GET, POST /suppliers; PATCH /suppliers/{id} | name, phone | supplier | GET all; write Admin |
@@ -128,7 +135,17 @@ All paths are under /api/v1. All endpoints except auth require a bearer access t
 | BE-API-30 | POST /imports/{id}/commit | — | import\_job with rows\_imported, rows\_rejected, errors | Admin |
 | BE-API-31 | GET /config/dashboard | — | { embed\_url } for the analyst dashboard | All |
 
-**Error codes:** VALIDATION\_ERROR, UNAUTHORISED, FORBIDDEN, NOT\_FOUND, INSUFFICIENT\_STOCK, EXPIRY\_REQUIRED, REASON\_REQUIRED, INVALID\_REFERENCE, ALREADY\_REVERSED, REVERSAL\_WINDOW\_CLOSED, IMPORT\_MAPPING\_INVALID.
+### Database connections
+
+| ID | Method and path | Request | Response | Roles |
+| --- | --- | --- | --- | --- |
+| BE-API-32 | POST /connections/test | db\_type, host, port, database\_name, username, password | { ok, read\_only, tables: \[ … \] } or CONNECTION\_FAILED / NOT\_READ\_ONLY | Admin |
+| BE-API-33 | POST /connections/preview | connection fields + source\_table | columns and first 20 rows | Admin |
+| BE-API-34 | POST /connections; GET /connections; PATCH /connections/{id} | BE-DM-13 fields (password write-only); PATCH can change mapping, interval or status (ACTIVE, PAUSED) | connection without password | Admin |
+| BE-API-35 | POST /connections/{id}/sync | — | sync\_run (starts now; runs BE-IMP-09 to 12) | Admin |
+| BE-API-36 | GET /connections/{id}/runs | paginated | sync\_run list, newest first | Admin |
+
+**Error codes:** VALIDATION\_ERROR, UNAUTHORISED, FORBIDDEN, NOT\_FOUND, INSUFFICIENT\_STOCK, EXPIRY\_REQUIRED, REASON\_REQUIRED, INVALID\_REFERENCE, ALREADY\_REVERSED, REVERSAL\_WINDOW\_CLOSED, IMPORT\_MAPPING\_INVALID, CONNECTION\_FAILED, NOT\_READ\_ONLY.
 
 ## BE-SYNC. Sync protocol
 
@@ -144,7 +161,7 @@ Clients push events they logged offline, then pull everything that changed since
 | BE-SYNC-06 | Clock skew | If occurred\_at is more than 5 minutes in the future of server time, the server replaces it with recorded\_at and sets a clock\_skew flag |
 | BE-SYNC-07 | Batch size | Each event in a push is committed on its own; one failed event never blocks the rest |
 
-## BE-IMP. Import pipeline (MVP: file upload only)
+## BE-IMP. Import pipeline (MVP: file upload and direct database link)
 
 | ID | Step | Detail |
 | --- | --- | --- |
@@ -154,6 +171,18 @@ Clients push events they logged offline, then pull everything that changed since
 | BE-IMP-04 | Validation | Each row goes through BE-RULE-05. Dates accept YYYY-MM-DD and DD/MM/YYYY. Invalid rows are collected with row number and reason |
 | BE-IMP-05 | Commit | Valid rows become stock events with source = IMPORT, applied in occurred\_at order. The job records totals and errors |
 | BE-IMP-06 | Safety | Re-uploading the same file must not double-import: each row gets a deterministic UUID from (import file hash, row number) |
+
+**Direct database link (MVP).** For hospitals whose existing inventory, pharmacy or hospital management system runs on PostgreSQL or MySQL. Other database types and API ingest are Post-MVP.
+
+| ID | Step | Detail |
+| --- | --- | --- |
+| BE-IMP-07 | Test | Connect with the given credentials, list tables, and confirm the account is read-only: reject with NOT\_READ\_ONLY if it can write. Time out after 10 seconds with CONNECTION\_FAILED |
+| BE-IMP-08 | Preview | For the chosen source\_table, return its columns and the first 20 rows; mapping uses the same targets and rules as BE-IMP-02 to 04 |
+| BE-IMP-09 | Incremental pull | Each sync selects only rows where cursor\_column > last\_cursor\_value, in cursor order, at most 5,000 rows per run; then stores the new last\_cursor\_value. The first sync pulls the last 12 months only |
+| BE-IMP-10 | Schedule | A background job runs every connection whose last\_sync\_at + sync\_interval\_minutes has passed. Syncs never overlap for one connection |
+| BE-IMP-11 | No duplicates | Each source row gets a deterministic UUID from (connection\_id, the row's primary key), so re-reading a row never creates a second event (BE-RULE-06) |
+| BE-IMP-12 | Failure | A failed run records the error, keeps last\_cursor\_value, and retries next interval. After 3 failed runs in a row the status becomes FAILING and an alert is raised (BE-DM-11, type CONNECTION\_FAILING, with connection\_id) |
+| BE-IMP-13 | Security | Credentials are encrypted with a server-held key, never logged and never returned. Queries are read-only, parameterised, and limited to the mapped table and columns. Only Admins can create, view or change connections |
 
 ## BE-VIEW. Analytics views (shared with the data analyst)
 
@@ -212,3 +241,9 @@ One job runs nightly at 02:00 Africa/Lagos and on demand (BE-API-27). Steps run 
 | BE-AC-06 | After seeding and one AI run, at least 5 OPEN recommendations exist, including one of each of EXPIRY\_RISK, REORDER and WASTE\_ANOMALY |
 | BE-AC-07 | A Viewer calling any write endpoint receives FORBIDDEN |
 | BE-AC-08 | Importing the same file twice imports its rows once |
+
+| ID | Criterion |
+| --- | --- |
+| BE-AC-09 | A test connection with a read-write account is refused with NOT\_READ\_ONLY |
+| BE-AC-10 | Two syncs of an unchanged source table import its rows once; a row added to the source appears after the next sync |
+| BE-AC-11 | No API response or log line contains a connection password |
