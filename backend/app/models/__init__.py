@@ -1,3 +1,4 @@
+from app.models.alert import Alert
 from app.models.batch import Batch
 from app.models.catalogue import Department, Item, Supplier
 from app.models.event import StockEvent
@@ -5,5 +6,5 @@ from app.models.facility import Facility
 from app.models.invite import EmailOutbox, Invitation
 from app.models.user import User
 
-__all__ = ["Batch", "Department", "EmailOutbox", "Facility", "Invitation", "Item", "StockEvent",
+__all__ = ["Alert", "Batch", "Department", "EmailOutbox", "Facility", "Invitation", "Item", "StockEvent",
            "Supplier", "User"]

@@ -13,7 +13,7 @@ _Last updated: 2026-11-29_
 | 1 | Data model (core), auth, catalogue | BE-DM-01…05, 12 · BE-AUTH-01…03 · BE-API-01…08 · BE-SYNC-04 | ✅ Done ([PR #1](https://github.com/crackedkdeen001/vastum/pull/1)) |
 | 2 | Ledger: batches, stock events, rules, stock API | BE-DM-06/07 · BE-RULE-01…06, 08 · BE-API-10…15 · BE-VIEW-02 | ✅ Done (committed on `backend/phase-2`, not pushed) |
 | 2b | Invites by email (Resend) with outbox, retries and backoff | BE-API-05, 05a–c · BE-DM-15/16 · BE-MAIL-01…08 | ✅ Done (branch `backend/phase-2b`, not committed) |
-| 3 | Offline sync: push, pull, late events, clock skew | BE-SYNC-01…07 · BE-RULE-07 · BE-AUTH-04 | ⬜ To do |
+| 3 | Offline sync: push, pull, late events, clock skew, alerts | BE-SYNC-01…07 · BE-RULE-07 · BE-AUTH-04 · BE-DM-11 · BE-API-37/38 | ✅ Done (branch `backend/phase-3`, not committed) |
 | 4 | Analytics views and API, analyst read-only role | BE-VIEW-01…09 · BE-API-20…23, 31 · BE-RULE-09, 10 | ⬜ To do |
 | 5 | Seed generator (placeholder DA-SYN params) | BE-SEED-01…05 | ⬜ To do |
 | 6 | AI job: forecasts, recommendations, Gemini text | BE-AI-01…07 · BE-API-24…27 | ⬜ To do |
@@ -21,7 +21,7 @@ _Last updated: 2026-11-29_
 | 8 | Direct database link (PostgreSQL / MySQL) | BE-DM-11, 13, 14 · BE-IMP-07…13 · BE-API-32…36 | ⬜ To do |
 | 9 | Acceptance pass | BE-AC-01…11 | ⬜ To do |
 
-**Tests:** 262 passing (Phases 0–2b). See [Test layout](#test-layout).
+**Tests:** 327 passing (Phases 0–3). See [Test layout](#test-layout).
 
 ---
 
@@ -55,11 +55,13 @@ Tests are grouped by category. Run one group with `uv run pytest tests/<group>`.
 
 | Folder | What it covers | Tests |
 |---|---|---|
-| `tests/core/` | App plumbing and BE-0 conventions: config (Render URL normalisation, secrets), CORS, error shape, health, pagination, log redaction and app logging | 25 |
+| `tests/core/` | App plumbing and BE-0 conventions: config (Render URL normalisation, secrets, CORS list), CORS, error shape, health, pagination, log redaction and app logging | 29 |
 | `tests/auth/` | Register, login, refresh, `/me`, token rules, password policy (BE-AUTH, BE-API-01…04), and invites: invite, preview, accept, status (BE-API-05/05a–c) | 63 |
 | `tests/catalogue/` | Departments, items, suppliers: CRUD, soft delete, versions / `STALE_VERSION`, tenancy, permissions (BE-API-06…08) | 54 |
 | `tests/ledger/` | Stock events and rules: stock in, usage/waste, count adjust, transfer, reversal, idempotency, the events and stock APIs, immutability, Phase 2 regressions (BE-RULE, BE-API-10…15) | 106 |
 | `tests/mail/` | Outgoing email: outbox worker, Resend client against a mocked API, backoff schedule (BE-MAIL) | 34 |
+| `tests/sync/` | Offline sync: push, pull and cursor paging, late events and conflicts, clock skew (BE-SYNC, BE-RULE-07, BE-AC-04) | 36 |
+| `tests/alerts/` | Admin alert list and mark-as-read (BE-API-37/38) | 5 |
 | `tests/support/` | Shared helpers, not tests: `factories.py`, `ledger_helpers.py`, `invite_helpers.py`, `email_fakes.py` | — |
 
 New tests go in the folder for their category. Regression tests are named `test_regression_*` and sit next to the feature they guard.
@@ -243,18 +245,49 @@ Deploying to Render is covered in [`README.md`](./README.md#deploy-on-render).
 - No Resend domain is verified yet. Until there is one, `onboarding@resend.dev` only delivers to the Resend account owner's address.
 - The frontend needs the `/invite/accept?token=…` page.
 
-## Phase 3: Offline sync ⬜
+## Phase 3: Offline sync ✅
 
-- **`POST /sync/push`** `{device_id, events ≤ 200}`. Events are sorted by `occurred_at` and each goes through `apply_event` in its own transaction (SYNC-07). Returns results in input order plus `server_cursor`. `/events/bulk` shares this code path.
-- **`GET /sync/pull?since=`** returns:
-  - items, departments, suppliers, batches and events with `sync_seq > since`, at most 1,000 rows per page with `next_cursor`;
-  - on the first pull, only the last 90 days of events;
-  - a stock snapshot per item;
-  - open recommendations.
-- **Late events (RULE-07).** Validate against on-hand as of `occurred_at`. If a later balance goes negative, accept the event anyway and raise a `STOCK_CONFLICT` alert.
-- **Clock skew (SYNC-06).** If `occurred_at` is more than 5 minutes in the future, replace it with `recorded_at` and set `clock_skew`. This needs a new column (gap G6).
-- **BE-AUTH-04.** Offline events keep the `user_id` of whoever logged them, even if that user's token expired before sync.
-- **Tests:** BE-AC-04 (200 events with 3 invalid → 197 accepted, 3 reasons returned), pull paging, the first-pull 90-day window.
+**Built:**
+- **`POST /sync/push` `{device_id, events ≤ 200}`** (admins and loggers):
+  - Each event is **validated on its own**. A malformed one comes back `REJECTED / VALIDATION_ERROR`: it isn't stored, its id is echoed when readable, and it never blocks the rest.
+  - Valid events go through `apply_event` in `occurred_at` order, each committed on its own. Results come back in input order.
+  - `device_id` is stamped onto events that don't have their own.
+  - Events are recorded against the authenticated pushing user (BE-AUTH-04). A deactivated user gets 401.
+  - **No `server_cursor`** in the response (decision 3).
+  - `/events/bulk` now shares this code path (`app/services/sync.py::apply_batch`).
+- **`GET /sync/pull?since=`** (all roles):
+  - Returns items, departments, suppliers, batches and stock events (accepted and rejected), at most 1,000 rows per page.
+  - On the first pull, only the last 90 days of events, and that window holds across all its pages.
+  - The last page adds `stock_snapshot` (per item), `batch_snapshot` (batches with non-zero stock) and `recommendations` (`[]` until Phase 6).
+- **The pull cursor never misses a row** (decision 1):
+  - Every synced row stores `sync_xid`, the id of the transaction that wrote it. The opaque cursor stores the Postgres snapshot and the sequence high-water mark of the previous pull.
+  - The next pull returns rows above the high-water mark, plus rows whose transaction wasn't visible in that snapshot. So rows committed out of order are delivered once, never skipped, never duplicated.
+  - A test-harness detail: rows written by the *current* transaction are left out of the "in flight" branch, since the pull can already see them.
+- **Late events (BE-RULE-07):**
+  - Every event is now validated against stock **as of its `occurred_at`**. Batches received after that time can't be used.
+  - After saving, the batch's running balance is checked from the event's time on, or from the original event's time for a reversal. If it goes below zero, a `STOCK_CONFLICT` alert is raised.
+  - There's one unread alert per item (partial unique index plus upsert). A new conflict refreshes that alert's message.
+- **Clock skew (BE-SYNC-06):** an `occurred_at` more than 5 minutes in the future is replaced with server time (`occurred_at = recorded_at`), and `clock_skew = true` is stored and returned. This applies to every path.
+- **Alerts:**
+  - The `alert` table (BE-DM-11). `connection_id` gets its foreign key in Phase 8.
+  - `GET /alerts` (filters `is_read`, `type`; newest first; paginated) and `PATCH /alerts/{id}` (`is_read`), both admin-only (decision 4).
+- Migration `0004_sync`:
+  - `sync_xid` columns with indexes, and updated sync triggers.
+  - `(facility_id, sync_seq)` indexes.
+  - `stock_event.clock_skew`.
+  - The `alert` table.
+
+**Spec:**
+- BE-SYNC-01, 02 and 06 rewritten.
+- BE-RULE-07 now validates as of `occurred_at` and raises the conflict alert.
+- BE-AUTH-04 clarified.
+- BE-DM-07 gains `clock_skew`.
+- BE-API-11 uses per-event validation.
+- New endpoints BE-API-37/38.
+
+**Verified live:**
+- **Out-of-order commit.** Transaction A took sequence 26 and B a higher one. B committed first, and a pull ran while A was still open. That pull returned only B. The next pull returned A, and the one after returned nothing.
+- Migration 0004 downgrades and upgrades cleanly.
 
 ## Phase 4: Analytics views and API ⬜
 
@@ -335,7 +368,7 @@ Deploying to Render is covered in [`README.md`](./README.md#deploy-on-render).
 | G5 | COUNT_ADJUST without a batch, and a zero difference | ✅ Resolved: item-level counts, zero stored as quantity 0 (BE-RULE-02) | Phase 2 |
 | G3 | `import_job` has no `file_hash` | Add a `file_hash` column | Phase 7 |
 | G4 | `/ai/run` returns `job_id` but there is no job table | Add a small `ai_job` table (status, started/finished, error) | Phase 6 |
-| G6 | `clock_skew` flag not in BE-DM-07 | Add a boolean column on `stock_event` | Phase 3 |
+| G6 | `clock_skew` flag not in BE-DM-07 | ✅ Resolved: `stock_event.clock_skew` (BE-DM-07, BE-SYNC-06) | Phase 3 |
 | G7 | `db_connection` has no source primary-key field | Detect it at preview and store it (`pk_column`). Refuse tables without a PK | Phase 8 |
 
 ## Known risks and notes

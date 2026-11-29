@@ -37,7 +37,7 @@ All tables have id (UUID), created\_at and updated\_at unless stated. Required f
 | BE-DM-04 | item | facility\_id\*, name\*, category\* (drug, consumable, reagent, equipment, other), base\_unit\* (e.g. vial), pack\_size (units per pack), reorder\_level, lead\_time\_days\* (default 7), shelf\_life\_days, waste\_weight\_grams (per unit, for M6), is\_active\*, version\* (integer, for sync) |
 | BE-DM-05 | supplier | facility\_id\*, name\*, phone, is\_active\* |
 | BE-DM-06 | batch | facility\_id\*, item\_id\*, batch\_number\*, expiry\_date (required when item.category = drug), unit\_cost\_kobo\*, supplier\_id, received\_at\*. Unique on (facility\_id, item\_id, batch\_number) |
-| BE-DM-07 | stock\_event | id\* (client UUID), facility\_id\*, type\* (STOCK\_IN, USAGE, WASTE, COUNT\_ADJUST, TRANSFER, REVERSAL), item\_id\*, batch\_id, quantity\* (positive integer; direction comes from type; 0 allowed only for a zero-difference COUNT\_ADJUST, BE-RULE-02), department\_id, to\_department\_id (TRANSFER only), waste\_reason (WASTE only: EXPIRED, DAMAGED, SPOILED, LOST, OVERSTOCK\_DISPOSAL), reverses\_event\_id (REVERSAL only), delta\_sign (COUNT\_ADJUST only: +1 or −1), group\_id (shared by events split across batches), note, occurred\_at\* (device time), recorded\_at\* (server time), user\_id\*, source\* (MANUAL, IMPORT), client\_device\_id, status\* (ACCEPTED, REJECTED), reject\_reason, warnings (list of non-blocking codes, e.g. EXPIRED\_ON\_ARRIVAL) |
+| BE-DM-07 | stock\_event | id\* (client UUID), facility\_id\*, type\* (STOCK\_IN, USAGE, WASTE, COUNT\_ADJUST, TRANSFER, REVERSAL), item\_id\*, batch\_id, quantity\* (positive integer; direction comes from type; 0 allowed only for a zero-difference COUNT\_ADJUST, BE-RULE-02), department\_id, to\_department\_id (TRANSFER only), waste\_reason (WASTE only: EXPIRED, DAMAGED, SPOILED, LOST, OVERSTOCK\_DISPOSAL), reverses\_event\_id (REVERSAL only), delta\_sign (COUNT\_ADJUST only: +1 or −1), group\_id (shared by events split across batches), note, occurred\_at\* (device time), recorded\_at\* (server time), user\_id\*, source\* (MANUAL, IMPORT), client\_device\_id, status\* (ACCEPTED, REJECTED), reject\_reason, warnings (list of non-blocking codes, e.g. EXPIRED\_ON\_ARRIVAL), clock\_skew (true when the server replaced a future occurred\_at, BE-SYNC-06) |
 | BE-DM-08 | import\_job | facility\_id\*, file\_name\*, column\_mapping\* (JSON), status\* (PENDING, PREVIEWED, COMPLETED, FAILED), rows\_total, rows\_imported, rows\_rejected, errors (JSON list) |
 | BE-DM-09 | forecast | facility\_id\*, item\_id\*, week\_start\*, forecast\_qty\*, method\* (MOVING\_AVG, EXP\_SMOOTHING), generated\_at\* |
 | BE-DM-10 | recommendation | facility\_id\*, type\* (REORDER, EXPIRY\_RISK, WASTE\_ANOMALY, OVERSTOCK), item\_id, department\_id, title\*, explanation\*, evidence\* (JSON of computed numbers), estimated\_saving\_kobo, status\* (OPEN, DONE, DISMISSED), generated\_at\* |
@@ -68,7 +68,7 @@ stock\_event.source also takes DB\_SYNC for rows brought in by a db\_connection.
 | BE-RULE-04 | Cost: every outgoing event is valued at its batch's unit\_cost\_kobo. Waste value = quantity × unit\_cost\_kobo. Spend = STOCK\_IN quantity × unit\_cost\_kobo |
 | BE-RULE-05 | Validation — reject (status REJECTED, keep the row, return reason) when: quantity ≤ 0; outgoing quantity > on-hand for that batch (code INSUFFICIENT\_STOCK); STOCK\_IN for a drug without expiry\_date (EXPIRY\_REQUIRED); WASTE without waste\_reason (REASON\_REQUIRED); item or department inactive or from another facility (INVALID\_REFERENCE); expiry\_date in the past on STOCK\_IN (EXPIRED\_ON\_ARRIVAL, warning only, still accepted) |
 | BE-RULE-06 | Idempotency: an event whose id already exists returns the stored result and creates nothing new |
-| BE-RULE-07 | Ordering: events are applied in occurred\_at order. A late-synced event that makes a later event invalid does not reject the later one; instead the server flags a STOCK\_CONFLICT on the item for admin review by creating an alert (BE-DM-11, type STOCK\_CONFLICT, with item\_id) |
+| BE-RULE-07 | Ordering: events are applied in occurred\_at order and validated against stock as of their occurred\_at (batches received after that time cannot be used). A late-synced event that makes a later event invalid does not reject the later one. The late event is accepted, and if any later point in the batch's running balance goes below zero the server flags a STOCK\_CONFLICT on the item for admin review by creating an alert (BE-DM-11, type STOCK\_CONFLICT, with item\_id). At most one unread STOCK\_CONFLICT alert per item: a new conflict updates it |
 | BE-RULE-08 | Reversal: only the user who logged the event or an admin can reverse it, within 30 days. A reversed event cannot be reversed again. Reversal requires a note |
 | BE-RULE-09 | Expired stock: a batch past its expiry\_date with on-hand > 0 is "expired on shelf". It counts toward expiry risk until a WASTE event with reason EXPIRED is logged |
 | BE-RULE-10 | Stockout event (for M4): a USAGE attempt rejected with INSUFFICIENT\_STOCK, or an item's on-hand reaching 0, counts as one stockout event per item per day |
@@ -80,7 +80,7 @@ stock\_event.source also takes DB\_SYNC for rows brought in by a db\_connection.
 | BE-AUTH-01 | Email + password login returns a short-lived access token (15 min) and a long-lived refresh token (30 days). Passwords are hashed with a slow, salted algorithm. Password policy, applied wherever a password is set (register, accept-invite) but never on login: at least 8 characters (max 128) with at least one uppercase letter, one lowercase letter, one number and one special character (any character that is not a letter or digit, including spaces). A weak password returns VALIDATION\_ERROR on field password with a message listing what is missing |
 | BE-AUTH-02 | Refresh tokens let an offline device keep its session; the client refreshes on reconnect before pushing events |
 | BE-AUTH-03 | The first user to register creates the facility and becomes admin. Admins invite others by email with a role |
-| BE-AUTH-04 | Events logged offline keep the user\_id of whoever was signed in when they were logged, even if the token expired before sync |
+| BE-AUTH-04 | Events logged offline keep the user\_id of whoever was signed in when they were logged, even if the token expired before sync. The client refreshes its token before pushing (BE-AUTH-02), keeps a separate outbox per signed-in user and blocks sign-out while events are pending (FE-AUTH-03), so events are recorded against the authenticated pushing user. A deactivated user cannot push (UNAUTHORISED) until an admin reactivates them |
 
 **Permission matrix:**
 
@@ -120,7 +120,7 @@ All paths are under /api/v1. All endpoints except auth require a bearer access t
 | ID | Method and path | Request | Response | Roles |
 | --- | --- | --- | --- | --- |
 | BE-API-10 | POST /events | One event (BE-DM-07 fields). STOCK\_IN also takes batch\_number, expiry\_date, unit\_cost\_kobo, supplier\_id and creates or reuses the batch | { events: [ … ] }: the stored event(s) with status, reject\_reason, waste\_value\_kobo and warnings (list of non-blocking codes, e.g. EXPIRED\_ON\_ARRIVAL). 201 for a new event (accepted or rejected); 200 with the stored result when the id already exists (BE-RULE-06) | Admin, Logger |
-| BE-API-11 | POST /events/bulk | { events: \[ … up to 200 \] } | { results: \[ { id, status, reject\_reason } \] } in the same order | Admin, Logger |
+| BE-API-11 | POST /events/bulk | { events: [ … up to 200 ] } | { results: [ { id, status, reject\_reason } ] } in the same order. Same per-event validation as BE-SYNC-01 | Admin, Logger |
 | BE-API-12 | GET /events | Filters: item\_id, department\_id, type, from, to, user\_id, status | Paginated events | All |
 | BE-API-13 | POST /events/{id}/reverse | note | The REVERSAL event | Per BE-RULE-08 |
 | BE-API-14 | GET /stock | Filters: item\_id, category, department\_id, below\_reorder (bool) | Per item: on\_hand, reorder\_level, earliest\_expiry, value\_kobo | All |
@@ -142,6 +142,8 @@ All paths are under /api/v1. All endpoints except auth require a bearer access t
 | BE-API-29 | POST /imports/{id}/preview | column\_mapping | Validation result per row (first 50) and totals | Admin |
 | BE-API-30 | POST /imports/{id}/commit | — | import\_job with rows\_imported, rows\_rejected, errors | Admin |
 | BE-API-31 | GET /config/dashboard | — | { embed\_url } for the analyst dashboard | All |
+| BE-API-37 | GET /alerts | Filters: is\_read (bool), type. Paginated, newest first | Alert list (BE-DM-11) | Admin |
+| BE-API-38 | PATCH /alerts/{id} | is\_read | alert | Admin |
 
 ### Database connections
 
@@ -176,12 +178,12 @@ Clients push events they logged offline, then pull everything that changed since
 
 | ID | Endpoint or rule | Detail |
 | --- | --- | --- |
-| BE-SYNC-01 | POST /sync/push | Body: { device\_id, events: \[ … up to 200 \] }. Applies BE-RULE-05/06/07 to each event in occurred\_at order. Returns { results: \[ { id, status, reject\_reason } \], server\_cursor } |
-| BE-SYNC-02 | GET /sync/pull?since=\<cursor> | Returns everything changed after the cursor: items, departments, suppliers, batches, stock\_events (last 90 days only on first pull), current stock snapshot per item, open recommendations, and the new cursor. Max 1,000 rows per page with next\_cursor |
+| BE-SYNC-01 | POST /sync/push | Body: { device\_id, events: [ … up to 200 ] }. Each event is validated on its own: a malformed event comes back REJECTED with VALIDATION\_ERROR (not stored; its id is echoed when readable) and never blocks the rest. Valid events go through BE-RULE-05/06/07 in occurred\_at order. Events without a client\_device\_id are stamped with device\_id, and are recorded against the authenticated user who pushes them (BE-AUTH-04). Returns { results: [ { id, status, reject\_reason } ] } in input order. Admin, Logger |
+| BE-SYNC-02 | GET /sync/pull?since=\<cursor> | Returns everything changed after the cursor: items, departments, suppliers, batches and stock\_events (accepted and rejected; last 90 days only on the first pull, i.e. without since). Max 1,000 rows per page; while next\_cursor is set the client keeps pulling with since=next\_cursor, then stores cursor. The last page also carries stock\_snapshot (per item: on\_hand, value\_kobo, earliest\_expiry), batch\_snapshot (on\_hand for every batch with non-zero stock) and recommendations (open ones; empty until BE-AI). The cursor is opaque. It records the database snapshot of the previous pull, so rows written by transactions still in flight at that moment are delivered on the next pull and never skipped |
 | BE-SYNC-03 | Order of operations | Client always pushes before it pulls, so its own events come back with server status |
 | BE-SYNC-04 | Catalogue conflicts | Items, departments and suppliers carry version. A write with an older version is rejected with STALE\_VERSION and the current record; the client keeps the server copy (last write wins on the server) |
 | BE-SYNC-05 | Event conflicts | Never merged or overwritten. Rejected events come back with status REJECTED and a reason for the client to show |
-| BE-SYNC-06 | Clock skew | If occurred\_at is more than 5 minutes in the future of server time, the server replaces it with recorded\_at and sets a clock\_skew flag |
+| BE-SYNC-06 | Clock skew | If occurred\_at is more than 5 minutes in the future of server time, the server replaces it with recorded\_at and sets clock\_skew = true on the stored event. Applies to every path that logs events |
 | BE-SYNC-07 | Batch size | Each event in a push is committed on its own; one failed event never blocks the rest |
 
 ## BE-IMP. Import pipeline (MVP: file upload and direct database link)

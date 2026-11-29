@@ -4,6 +4,7 @@ from typing import ClassVar
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     DateTime,
     FetchedValue,
     ForeignKey,
@@ -55,4 +56,5 @@ class StockEvent(TimestampMixin, FacilityMixin, Base):
     status: Mapped[str] = mapped_column(String(16))
     reject_reason: Mapped[str | None] = mapped_column(String(40))
     warnings: Mapped[list[str]] = mapped_column(ARRAY(String(40)), default=list)
+    clock_skew: Mapped[bool] = mapped_column(Boolean, default=False)  # BE-SYNC-06
     sync_seq: Mapped[int | None] = mapped_column(BigInteger, server_default=FetchedValue())
