@@ -34,7 +34,7 @@ services:
       - key: JWT_SECRET
         generateValue: true
       - key: CORS_ORIGINS
-        sync: false                    # frontend on Vercel, e.g. https://vastum.vercel.app
+        sync: false                    # frontend on Vercel; comma-separated list, e.g. https://vastum.vercel.app,https://vastum-git-main.vercel.app
       - key: ENABLE_SCHEDULER
         value: "true"
       - key: GEMINI_API_KEY

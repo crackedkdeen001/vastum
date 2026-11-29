@@ -1,7 +1,9 @@
+import json
 from functools import lru_cache
+from typing import Annotated, Any
 
 from pydantic import field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 def normalise_db_url(url: str) -> str:
@@ -20,7 +22,13 @@ class Settings(BaseSettings):
     test_database_url: str = "postgresql+psycopg://vastum:vastum@localhost:5432/vastum_test"
     db_pool_size: int = 5
     db_max_overflow: int = 5
-    cors_origins: str = "http://localhost:5173"
+    # Allowed browser origins (the Vercel frontend). From the environment it can be a
+    # comma-separated string or a JSON array; NoDecode stops pydantic-settings from
+    # insisting on JSON so CORS_ORIGINS=https://a.vercel.app works too.
+    cors_origins: Annotated[list[str], NoDecode] = [
+        "http://localhost:5173",
+        "http://localhost:5174",
+    ]
     enable_scheduler: bool = True
     jwt_secret: str = "dev-only-change-me"
     gemini_api_key: str = ""
@@ -38,6 +46,16 @@ class Settings(BaseSettings):
     # is derived from JWT_SECRET so development works without extra setup.
     app_encryption_key: str = ""
 
+    @field_validator("cors_origins", mode="before")
+    @classmethod
+    def _parse_origins(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            text = v.strip()
+            v = json.loads(text) if text.startswith("[") else text.split(",")
+        if isinstance(v, list | tuple):
+            return [str(o).strip() for o in v if str(o).strip()]
+        return v
+
     @field_validator("database_url", "test_database_url")
     @classmethod
     def _normalise(cls, v: str) -> str:
@@ -49,9 +67,6 @@ class Settings(BaseSettings):
             raise ValueError("JWT_SECRET must be at least 32 characters in production")
         return self
 
-    @property
-    def cors_origin_list(self) -> list[str]:
-        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
 
 
 @lru_cache

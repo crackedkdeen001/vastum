@@ -55,18 +55,52 @@ async def test_test_database_url_is_normalised_too():
     assert settings.test_database_url == "postgresql+psycopg://u:p@localhost/vastum_test"
 
 
-async def test_cors_origins_parsed_from_comma_separated_string():
-    # Arrange
-    raw = "https://vastum.onrender.com, http://localhost:5173 ,"
-
-    # Act
-    settings = Settings(cors_origins=raw, _env_file=None)
+async def test_cors_origins_default_is_a_list_of_local_dev_origins():
+    # Arrange / Act
+    settings = Settings(_env_file=None)
 
     # Assert
-    assert settings.cors_origin_list == ["https://vastum.onrender.com", "http://localhost:5173"]
+    assert settings.cors_origins == ["http://localhost:5173", "http://localhost:5174"]
 
 
-async def test_production_rejects_short_jwt_secret():
+def test_cors_origins_accepts_a_python_list():
+    # Arrange
+    origins = ["https://vastum.vercel.app", " http://localhost:5173 "]
+
+    # Act
+    settings = Settings(cors_origins=origins, _env_file=None)
+
+    # Assert
+    assert settings.cors_origins == ["https://vastum.vercel.app", "http://localhost:5173"]
+
+
+@pytest.mark.parametrize("raw", [
+    "https://vastum.vercel.app, http://localhost:5173 ,",          # comma-separated
+    '["https://vastum.vercel.app", "http://localhost:5173"]',      # JSON array
+])
+def test_cors_origins_env_var_accepts_comma_list_or_json(monkeypatch, raw):
+    # Arrange
+    monkeypatch.setenv("CORS_ORIGINS", raw)
+
+    # Act
+    settings = Settings(_env_file=None)
+
+    # Assert
+    assert settings.cors_origins == ["https://vastum.vercel.app", "http://localhost:5173"]
+
+
+def test_cors_origins_single_origin_env_var(monkeypatch):
+    # Arrange: the form used in .env and the Render dashboard
+    monkeypatch.setenv("CORS_ORIGINS", "http://localhost:5173")
+
+    # Act
+    settings = Settings(_env_file=None)
+
+    # Assert
+    assert settings.cors_origins == ["http://localhost:5173"]
+
+
+def test_production_rejects_short_jwt_secret():
     # Arrange
     weak = {"environment": "production", "jwt_secret": "change-me", "_env_file": None}
 
