@@ -15,7 +15,8 @@ from alembic import command
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.main import create_app
-from tests.factories import headers_for, make_facility, make_user
+from app.services.email.dispatch import get_outbox_trigger
+from tests.support.factories import headers_for, make_facility, make_user
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -32,7 +33,8 @@ def migrated_test_db() -> str:
 @pytest.fixture
 async def connection(migrated_test_db: str) -> AsyncIterator[AsyncConnection]:
     # NullPool: each test owns a fresh connection bound to its own event loop.
-    engine = create_async_engine(migrated_test_db, poolclass=NullPool)
+    engine = create_async_engine(migrated_test_db, poolclass=NullPool,
+                                 connect_args={"options": "-c timezone=UTC"})
     async with engine.connect() as conn:
         trans = await conn.begin()
         yield conn
@@ -56,6 +58,11 @@ def app(db: AsyncSession):
         yield db
 
     application.dependency_overrides[get_db] = _override_db
+    # BE-MAIL-01: record background delivery kicks instead of running them, so tests
+    # never touch the real email provider or the app's own DB engine.
+    triggered: list = []
+    application.dependency_overrides[get_outbox_trigger] = lambda: triggered.append
+    application.state.triggered = triggered
     return application
 
 
@@ -112,3 +119,37 @@ def viewer_headers(viewer):
 @pytest.fixture
 async def other_admin_headers(db, other_facility):
     return headers_for(await make_user(db, other_facility, "admin"))
+
+
+# ---- Phase 2: catalogue fixtures for ledger tests --------------------------
+from tests.support.factories import make_department, make_item, make_supplier
+
+
+@pytest.fixture
+async def drug(db, facility):
+    return await make_item(db, facility, "Ceftriaxone 1 g", category="drug")
+
+
+@pytest.fixture
+async def consumable(db, facility):
+    return await make_item(db, facility, "Gloves (M)", category="consumable", base_unit="pair")
+
+
+@pytest.fixture
+async def emergency(db, facility):
+    return await make_department(db, facility, "Emergency")
+
+
+@pytest.fixture
+async def pharmacy(db, facility):
+    return await make_department(db, facility, "Pharmacy")
+
+
+@pytest.fixture
+async def supplier(db, facility):
+    return await make_supplier(db, facility)
+
+
+@pytest.fixture
+async def other_item(db, other_facility):
+    return await make_item(db, other_facility, "Foreign item", category="consumable")

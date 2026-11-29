@@ -37,7 +37,7 @@ All tables have id (UUID), created\_at and updated\_at unless stated. Required f
 | BE-DM-04 | item | facility\_id\*, name\*, category\* (drug, consumable, reagent, equipment, other), base\_unit\* (e.g. vial), pack\_size (units per pack), reorder\_level, lead\_time\_days\* (default 7), shelf\_life\_days, waste\_weight\_grams (per unit, for M6), is\_active\*, version\* (integer, for sync) |
 | BE-DM-05 | supplier | facility\_id\*, name\*, phone, is\_active\* |
 | BE-DM-06 | batch | facility\_id\*, item\_id\*, batch\_number\*, expiry\_date (required when item.category = drug), unit\_cost\_kobo\*, supplier\_id, received\_at\*. Unique on (facility\_id, item\_id, batch\_number) |
-| BE-DM-07 | stock\_event | id\* (client UUID), facility\_id\*, type\* (STOCK\_IN, USAGE, WASTE, COUNT\_ADJUST, TRANSFER, REVERSAL), item\_id\*, batch\_id, quantity\* (positive integer; direction comes from type; 0 allowed only for a zero-difference COUNT\_ADJUST, BE-RULE-02), department\_id, to\_department\_id (TRANSFER only), waste\_reason (WASTE only: EXPIRED, DAMAGED, SPOILED, LOST, OVERSTOCK\_DISPOSAL), reverses\_event\_id (REVERSAL only), delta\_sign (COUNT\_ADJUST only: +1 or −1), group\_id (shared by events split across batches), note, occurred\_at\* (device time), recorded\_at\* (server time), user\_id\*, source\* (MANUAL, IMPORT), client\_device\_id, status\* (ACCEPTED, REJECTED), reject\_reason |
+| BE-DM-07 | stock\_event | id\* (client UUID), facility\_id\*, type\* (STOCK\_IN, USAGE, WASTE, COUNT\_ADJUST, TRANSFER, REVERSAL), item\_id\*, batch\_id, quantity\* (positive integer; direction comes from type; 0 allowed only for a zero-difference COUNT\_ADJUST, BE-RULE-02), department\_id, to\_department\_id (TRANSFER only), waste\_reason (WASTE only: EXPIRED, DAMAGED, SPOILED, LOST, OVERSTOCK\_DISPOSAL), reverses\_event\_id (REVERSAL only), delta\_sign (COUNT\_ADJUST only: +1 or −1), group\_id (shared by events split across batches), note, occurred\_at\* (device time), recorded\_at\* (server time), user\_id\*, source\* (MANUAL, IMPORT), client\_device\_id, status\* (ACCEPTED, REJECTED), reject\_reason, warnings (list of non-blocking codes, e.g. EXPIRED\_ON\_ARRIVAL) |
 | BE-DM-08 | import\_job | facility\_id\*, file\_name\*, column\_mapping\* (JSON), status\* (PENDING, PREVIEWED, COMPLETED, FAILED), rows\_total, rows\_imported, rows\_rejected, errors (JSON list) |
 | BE-DM-09 | forecast | facility\_id\*, item\_id\*, week\_start\*, forecast\_qty\*, method\* (MOVING\_AVG, EXP\_SMOOTHING), generated\_at\* |
 | BE-DM-10 | recommendation | facility\_id\*, type\* (REORDER, EXPIRY\_RISK, WASTE\_ANOMALY, OVERSTOCK), item\_id, department\_id, title\*, explanation\*, evidence\* (JSON of computed numbers), estimated\_saving\_kobo, status\* (OPEN, DONE, DISMISSED), generated\_at\* |
@@ -49,6 +49,11 @@ All tables have id (UUID), created\_at and updated\_at unless stated. Required f
 | BE-DM-13 | db\_connection | facility\_id\*, name\*, db\_type\* (POSTGRESQL, MYSQL), host\*, port\*, database\_name\*, username\*, password\_encrypted\* (encrypted at rest, never returned by the API), source\_table\*, column\_mapping\* (JSON, same targets as BE-IMP-02), cursor\_column\* (a column that only increases, e.g. updated\_at or an auto-increment id), last\_cursor\_value, sync\_interval\_minutes\* (min 60, default 360), status\* (ACTIVE, PAUSED, FAILING), last\_sync\_at, last\_error |
 | BE-DM-14 | sync\_run | connection\_id\*, started\_at\*, finished\_at, rows\_read, rows\_imported, rows\_rejected, errors (JSON list, first 100), status\* (RUNNING, SUCCEEDED, FAILED) |
 
+| ID | Entity | Fields |
+| --- | --- | --- |
+| BE-DM-15 | invitation | facility\_id\*, email\* (lower-case), role\*, full\_name, token\_hash\* (SHA-256 of the link token; the raw token is never stored here), expires\_at\* (default 7 days), invited\_by\* (user), accepted\_at, accepted\_user\_id, revoked\_at. At most one pending (not accepted, not revoked) invitation per email. The user row is created only when the invite is accepted |
+| BE-DM-16 | email\_outbox | facility\_id\*, kind\* (INVITE), to\_email\*, invitation\_id, payload\_encrypted (the link token, encrypted with a server key; wiped once SENT, FAILED or CANCELLED), status\* (PENDING, SENDING, SENT, FAILED, CANCELLED), attempts\*, next\_attempt\_at\*, locked\_at, last\_error, provider\_message\_id, sent\_at |
+
 stock\_event.source also takes DB\_SYNC for rows brought in by a db\_connection.
 
 **Not stored:** on-hand stock. It is always derived from stock\_event (BE-RULE-01).
@@ -59,7 +64,7 @@ stock\_event.source also takes DB\_SYNC for rows brought in by a db\_connection.
 | --- | --- |
 | BE-RULE-01 | On-hand per batch = sum of STOCK\_IN + positive COUNT\_ADJUST − USAGE − WASTE − negative COUNT\_ADJUST, over ACCEPTED events, with REVERSALs cancelling the event they reverse. On-hand per item = sum over its batches. TRANSFER moves stock between departments and does not change facility on-hand |
 | BE-RULE-02 | COUNT\_ADJUST carries the counted quantity (0 or more); the server converts it to a signed difference from current on-hand and stores the difference in quantity plus a sign field (delta\_sign: +1 or −1). With batch\_id the count is for that batch. Without batch\_id it is an item-level count against item on-hand: a shortfall is removed from batches in FEFO order (split events sharing a group\_id, as BE-RULE-03), a surplus is added to the most recently received batch, and the server writes an application log entry recording the item-level adjustment. A count equal to on-hand is stored as an ACCEPTED COUNT\_ADJUST with quantity 0 (an audit record that the count happened); this is the only event that may have quantity 0 |
-| BE-RULE-03 | Batch auto-pick: if USAGE or WASTE omits batch\_id, assign the batch with the earliest expiry that has stock (First-Expired-First-Out). Items without expiry use the earliest received\_at (FIFO). If one batch is not enough, split into several events, one per batch, sharing a group\_id |
+| BE-RULE-03 | Batch auto-pick: if USAGE or WASTE omits batch\_id, assign the batch with the earliest expiry that has stock (First-Expired-First-Out). Items without expiry use the earliest received\_at (FIFO). If one batch is not enough, split into several events, one per batch, sharing a group\_id. USAGE auto-pick skips batches already past expiry\_date (expired stock must not be issued to patients); WASTE auto-pick includes them so expired stock can be written off |
 | BE-RULE-04 | Cost: every outgoing event is valued at its batch's unit\_cost\_kobo. Waste value = quantity × unit\_cost\_kobo. Spend = STOCK\_IN quantity × unit\_cost\_kobo |
 | BE-RULE-05 | Validation — reject (status REJECTED, keep the row, return reason) when: quantity ≤ 0; outgoing quantity > on-hand for that batch (code INSUFFICIENT\_STOCK); STOCK\_IN for a drug without expiry\_date (EXPIRY\_REQUIRED); WASTE without waste\_reason (REASON\_REQUIRED); item or department inactive or from another facility (INVALID\_REFERENCE); expiry\_date in the past on STOCK\_IN (EXPIRED\_ON\_ARRIVAL, warning only, still accepted) |
 | BE-RULE-06 | Idempotency: an event whose id already exists returns the stored result and creates nothing new |
@@ -102,7 +107,10 @@ All paths are under /api/v1. All endpoints except auth require a bearer access t
 | BE-API-02 | POST /auth/login | email, password | user, access\_token, refresh\_token | Public |
 | BE-API-03 | POST /auth/refresh | refresh\_token | access\_token | Public |
 | BE-API-04 | GET /me | — | user with role and facility | All |
-| BE-API-05 | POST /users/invite | email, full\_name, role | { user, temporary\_password }. The one-time temporary password is shown once in this response, never stored in plain text, and passed on by the admin (MVP has no email sending) | Admin |
+| BE-API-05 | POST /users/invite | email, role, full\_name (optional) | Empty 200 with a Location header pointing at the invitation (BE-API-05c). The invite email is queued and sent in the background (BE-MAIL); the request never waits for the email provider. 409 if the email already belongs to a user or has a pending invite at another facility. Re-inviting a pending email at the same facility revokes the old link and sends a new one (this is also the recovery path after a failed delivery) | Admin |
+| BE-API-05a | GET /auth/invites/{token} | — | email, role, full\_name, facility\_name, expires\_at for the accept page. INVITE\_INVALID (unknown, used or revoked) or INVITE\_EXPIRED | Public |
+| BE-API-05b | POST /auth/accept-invite | token, password, full\_name (required if the invite has none) | user, access\_token, refresh\_token. Creates the user with the invited role in the inviting facility; the link is single-use | Public |
+| BE-API-05c | GET /users/invites/{id} | — | invitation (email, role, status PENDING / ACCEPTED / EXPIRED / REVOKED, expires\_at) plus delivery (status, attempts, last\_error, next\_attempt\_at, sent\_at) | Admin |
 | BE-API-06 | GET, POST /departments; PATCH /departments/{id} | name, is\_active | department | GET all; write Admin |
 | BE-API-07 | GET, POST /items; PATCH /items/{id} | item fields (BE-DM-04); GET supports ?search=&category= | item | GET all; write Admin |
 | BE-API-08 | GET, POST /suppliers; PATCH /suppliers/{id} | name, phone | supplier | GET all; write Admin |
@@ -111,7 +119,7 @@ All paths are under /api/v1. All endpoints except auth require a bearer access t
 
 | ID | Method and path | Request | Response | Roles |
 | --- | --- | --- | --- | --- |
-| BE-API-10 | POST /events | One event (BE-DM-07 fields). STOCK\_IN also takes batch\_number, expiry\_date, unit\_cost\_kobo, supplier\_id and creates or reuses the batch | The stored event(s) with status, reject\_reason, waste\_value\_kobo | Admin, Logger |
+| BE-API-10 | POST /events | One event (BE-DM-07 fields). STOCK\_IN also takes batch\_number, expiry\_date, unit\_cost\_kobo, supplier\_id and creates or reuses the batch | { events: [ … ] }: the stored event(s) with status, reject\_reason, waste\_value\_kobo and warnings (list of non-blocking codes, e.g. EXPIRED\_ON\_ARRIVAL). 201 for a new event (accepted or rejected); 200 with the stored result when the id already exists (BE-RULE-06) | Admin, Logger |
 | BE-API-11 | POST /events/bulk | { events: \[ … up to 200 \] } | { results: \[ { id, status, reject\_reason } \] } in the same order | Admin, Logger |
 | BE-API-12 | GET /events | Filters: item\_id, department\_id, type, from, to, user\_id, status | Paginated events | All |
 | BE-API-13 | POST /events/{id}/reverse | note | The REVERSAL event | Per BE-RULE-08 |
@@ -145,7 +153,22 @@ All paths are under /api/v1. All endpoints except auth require a bearer access t
 | BE-API-35 | POST /connections/{id}/sync | — | sync\_run (starts now; runs BE-IMP-09 to 12) | Admin |
 | BE-API-36 | GET /connections/{id}/runs | paginated | sync\_run list, newest first | Admin |
 
-**Error codes:** VALIDATION\_ERROR, UNAUTHORISED, FORBIDDEN, NOT\_FOUND, INSUFFICIENT\_STOCK, EXPIRY\_REQUIRED, REASON\_REQUIRED, INVALID\_REFERENCE, ALREADY\_REVERSED, REVERSAL\_WINDOW\_CLOSED, IMPORT\_MAPPING\_INVALID, CONNECTION\_FAILED, NOT\_READ\_ONLY.
+**Error codes:** VALIDATION\_ERROR, UNAUTHORISED, FORBIDDEN, NOT\_FOUND, INSUFFICIENT\_STOCK, EXPIRY\_REQUIRED, REASON\_REQUIRED, INVALID\_REFERENCE, ALREADY\_REVERSED, REVERSAL\_WINDOW\_CLOSED, IMPORT\_MAPPING\_INVALID, CONNECTION\_FAILED, NOT\_READ\_ONLY, INVITE\_INVALID, INVITE\_EXPIRED.
+
+## BE-MAIL. Outgoing email (invites)
+
+Emails are sent through Resend. They go through a transactional outbox: the email\_outbox row is written in the same transaction as the invitation, so an invite can never be lost between "saved" and "sent", and the API never waits for the provider.
+
+| ID | Rule |
+| --- | --- |
+| BE-MAIL-01 | After the invite request commits, one delivery attempt starts in the background. A worker also runs every 30 seconds and on startup, and claims due rows with FOR UPDATE SKIP LOCKED so two workers never send the same email |
+| BE-MAIL-02 | Every request to Resend carries Idempotency-Key = the outbox row id, so a retry after a lost response does not send a second email |
+| BE-MAIL-03 | Network errors, timeouts, HTTP 5xx and 429 are retried with exponential backoff: 30 s × 2^(attempt − 1), capped at 1 hour, with jitter (half fixed, half random). A 429 Retry-After header is honoured. At most 10 attempts, then FAILED |
+| BE-MAIL-04 | HTTP 400, 401, 403, 404 and 422 (bad key, unverified sender, invalid recipient) are not retried: the row becomes FAILED with the provider's message in last\_error |
+| BE-MAIL-05 | If RESEND\_API\_KEY is not set, the worker leaves rows untouched: they stay PENDING and due, no attempts are used, and a warning is logged once. Any instance that has a key can still send them, and queued invites go out automatically once the key is configured |
+| BE-MAIL-06 | A row left in SENDING for more than 5 minutes (crash, restart, free-tier sleep) is put back to PENDING |
+| BE-MAIL-07 | An outbox row whose invitation has been accepted, revoked or has expired is CANCELLED instead of sent |
+| BE-MAIL-08 | Link tokens and invite links are never logged or returned by any admin endpoint. The /auth/invites/{token} path is redacted in access logs |
 
 ## BE-SYNC. Sync protocol
 

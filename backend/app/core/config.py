@@ -28,6 +28,15 @@ class Settings(BaseSettings):
     dashboard_embed_url: str = ""
     analyst_db_password: str = ""
     connection_encryption_key: str = ""
+    # Outgoing email (BE-MAIL). Without an API key invites queue until it is set.
+    resend_api_key: str = ""
+    resend_base_url: str = "https://api.resend.com"
+    email_from: str = "Vastum <onboarding@resend.dev>"
+    frontend_url: str = "http://localhost:5173"
+    invite_ttl_hours: int = 168
+    # Fernet key for secrets at rest (invite link tokens in the outbox). If unset, one
+    # is derived from JWT_SECRET so development works without extra setup.
+    app_encryption_key: str = ""
 
     @field_validator("database_url", "test_database_url")
     @classmethod

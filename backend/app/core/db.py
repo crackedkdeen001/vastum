@@ -19,6 +19,8 @@ engine = create_async_engine(
     pool_size=_settings.db_pool_size,
     max_overflow=_settings.db_max_overflow,
     pool_recycle=300,
+    # Sessions run in UTC so timestamps read back identically in every environment.
+    connect_args={"options": "-c timezone=UTC"},
 )
 SessionLocal = async_sessionmaker(bind=engine, expire_on_commit=False)
 

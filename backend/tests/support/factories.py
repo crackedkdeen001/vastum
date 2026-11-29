@@ -35,3 +35,31 @@ async def make_user(db: AsyncSession, facility: Facility, role: str = "admin", *
 
 def headers_for(user: User) -> dict[str, str]:
     return {"Authorization": f"Bearer {create_access_token(user)}"}
+
+
+async def make_department(db: AsyncSession, facility: Facility, name: str = "Emergency", *,
+                          is_active: bool = True):
+    from app.models.catalogue import Department
+    dept = Department(facility_id=facility.id, name=name, is_active=is_active)
+    db.add(dept)
+    await db.flush()
+    return dept
+
+
+async def make_item(db: AsyncSession, facility: Facility, name: str = "Ceftriaxone 1 g", *,
+                    category: str = "drug", base_unit: str = "vial", is_active: bool = True,
+                    reorder_level: int | None = None):
+    from app.models.catalogue import Item
+    item = Item(facility_id=facility.id, name=name, category=category, base_unit=base_unit,
+                is_active=is_active, reorder_level=reorder_level)
+    db.add(item)
+    await db.flush()
+    return item
+
+
+async def make_supplier(db: AsyncSession, facility: Facility, name: str = "MedSupply Ltd"):
+    from app.models.catalogue import Supplier
+    supplier = Supplier(facility_id=facility.id, name=name)
+    db.add(supplier)
+    await db.flush()
+    return supplier

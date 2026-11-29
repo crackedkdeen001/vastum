@@ -8,7 +8,7 @@ from app.core.config import get_settings
 from app.core.security import create_access_token
 from app.models.facility import Facility
 from app.models.user import User
-from tests.factories import DEFAULT_PASSWORD, make_user
+from tests.support.factories import DEFAULT_PASSWORD, make_user
 
 REGISTER = {
     "facility_name": "Demo General Hospital, Lagos",

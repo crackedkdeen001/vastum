@@ -1,0 +1,408 @@
+"""The stock ledger: BE-RULE-01..06 and 08. The only place stock rules live.
+
+API events, bulk, sync push (Phase 3), import (Phase 7), DB link (Phase 8) and the seed
+generator all go through `apply_event`, so every path validates the same way.
+
+On-hand is never stored. It is derived from ACCEPTED events (net of reversals) through the
+`ledger_effective_event` / `vw_stock_on_hand` views created in migration 0002.
+"""
+import logging
+import uuid
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import Column, Date, DateTime, Integer, MetaData, Table, func, select, text
+from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.errors import AppError
+from app.models.batch import Batch
+from app.models.catalogue import Department, Item, Supplier
+from app.models.event import StockEvent
+from app.schemas.events import EventIn
+
+log = logging.getLogger("app.ledger")
+
+LAGOS = ZoneInfo("Africa/Lagos")
+REVERSAL_WINDOW = timedelta(days=30)
+_FAR_FUTURE = date(9999, 12, 31)
+
+# Read-only handle on the view (kept off Base.metadata so Alembic never manages it).
+stock_on_hand = Table(
+    "vw_stock_on_hand", MetaData(),
+    Column("facility_id", UUID(as_uuid=True)),
+    Column("item_id", UUID(as_uuid=True)),
+    Column("batch_id", UUID(as_uuid=True)),
+    Column("batch_number"),
+    Column("expiry_date", Date),
+    Column("unit_cost_kobo", Integer),
+    Column("received_at", DateTime(timezone=True)),
+    Column("on_hand", Integer),
+    Column("value_kobo", Integer),
+    Column("days_to_expiry", Integer),
+)
+
+
+@dataclass(frozen=True)
+class Actor:
+    """Who is logging. Plain values (not an ORM row) so they survive a rollback."""
+    user_id: uuid.UUID
+    facility_id: uuid.UUID
+    role: str
+
+
+@dataclass
+class LedgerResult:
+    events: list[StockEvent]
+    replayed: bool = False
+
+
+@dataclass
+class _Rejection(Exception):
+    code: str
+    # Field values to store on the rejected row (e.g. clear an invalid reference).
+    overrides: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class _BatchBalance:
+    batch_id: uuid.UUID
+    expiry_date: date | None
+    received_at: datetime
+    on_hand: int
+
+
+def lagos_today(now: datetime) -> date:
+    return now.astimezone(LAGOS).date()
+
+
+# ---- queries ---------------------------------------------------------------
+
+async def _lock_item(db: AsyncSession, item_id: uuid.UUID) -> None:
+    """Serialise validate-then-insert per item so two requests cannot spend the same stock."""
+    await db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+                     {"k": str(item_id)})
+
+
+async def _stored(db: AsyncSession, facility_id: uuid.UUID,
+                  event_id: uuid.UUID) -> list[StockEvent] | None:
+    """BE-RULE-06: the stored result for an id (all parts if it was split)."""
+    first = await db.get(StockEvent, event_id)
+    if first is None:
+        return None
+    if first.facility_id != facility_id:
+        raise AppError("VALIDATION_ERROR", "This event id is already in use", status=409,
+                       details={"field": "id"})
+    if first.group_id is None:
+        return [first]
+    parts = await db.scalars(select(StockEvent).where(StockEvent.group_id == first.group_id)
+                             .order_by(StockEvent.sync_seq))
+    return list(parts)
+
+
+async def batch_balances(db: AsyncSession, item_id: uuid.UUID) -> list[_BatchBalance]:
+    """Every batch of the item with its on-hand, in FEFO then FIFO order (BE-RULE-03)."""
+    v = stock_on_hand.c
+    rows = await db.execute(
+        select(v.batch_id, v.expiry_date, v.received_at, v.on_hand)
+        .where(v.item_id == item_id)
+        .order_by(func.coalesce(v.expiry_date, _FAR_FUTURE), v.received_at, v.batch_id))
+    return [_BatchBalance(*row) for row in rows]
+
+
+async def batch_on_hand(db: AsyncSession, batch_id: uuid.UUID) -> int:
+    value = await db.scalar(select(stock_on_hand.c.on_hand)
+                            .where(stock_on_hand.c.batch_id == batch_id))
+    return int(value or 0)
+
+
+async def _reversed_already(db: AsyncSession, event_id: uuid.UUID) -> bool:
+    found = await db.scalar(select(StockEvent.id).where(
+        StockEvent.reverses_event_id == event_id, StockEvent.status == "ACCEPTED"))
+    return found is not None
+
+
+def signed_quantity(event: StockEvent) -> int:
+    """Direction of an event's effect on its batch (mirrors ledger_effective_event)."""
+    return {
+        "STOCK_IN": event.quantity,
+        "USAGE": -event.quantity,
+        "WASTE": -event.quantity,
+        "COUNT_ADJUST": (event.delta_sign or 1) * event.quantity,
+    }.get(event.type, 0)
+
+
+# ---- validation helpers ----------------------------------------------------
+
+async def _own_active(db: AsyncSession, model, row_id: uuid.UUID, facility_id: uuid.UUID,
+                      event_field: str | None):
+    """`event_field` is the stock_event column holding this reference, if it has one."""
+    row = await db.get(model, row_id)
+    if row is None or row.facility_id != facility_id:
+        # Unknown or another facility's: do not store the foreign id (tenancy).
+        raise _Rejection("INVALID_REFERENCE", {event_field: None} if event_field else {})
+    if not row.is_active:
+        raise _Rejection("INVALID_REFERENCE")
+    return row
+
+
+async def _own_batch(db: AsyncSession, batch_id: uuid.UUID, item: Item) -> Batch:
+    batch = await db.get(Batch, batch_id)
+    if batch is None or batch.facility_id != item.facility_id or batch.item_id != item.id:
+        raise _Rejection("INVALID_REFERENCE", {"batch_id": None})
+    return batch
+
+
+def _allocate(balances: list[_BatchBalance], quantity: int) -> list[tuple[uuid.UUID, int]]:
+    """Take `quantity` from batches in the given order. Raises if there is not enough."""
+    available = sum(b.on_hand for b in balances if b.on_hand > 0)
+    if available < quantity:
+        raise _Rejection("INSUFFICIENT_STOCK")
+    parts, remaining = [], quantity
+    for b in balances:
+        if remaining == 0:
+            break
+        if b.on_hand <= 0:
+            continue
+        take = min(b.on_hand, remaining)
+        parts.append((b.batch_id, take))
+        remaining -= take
+    return parts
+
+
+def _event(base: dict[str, Any], **overrides) -> StockEvent:
+    return StockEvent(**{**base, "status": "ACCEPTED", **overrides})
+
+
+def _split(base: dict[str, Any], parts: list[tuple[uuid.UUID, int]], **extra) -> list[StockEvent]:
+    """BE-RULE-03: one event per batch sharing a group_id. The first part keeps the client id;
+    the others get ids derived from it, so a replayed push yields the same rows."""
+    if len(parts) == 1:
+        batch_id, qty = parts[0]
+        return [_event(base, batch_id=batch_id, quantity=qty, **extra)]
+    group = base["id"]
+    return [
+        _event(base, id=group if i == 0 else uuid.uuid5(group, f"part-{i}"), group_id=group,
+               batch_id=batch_id, quantity=qty, **extra)
+        for i, (batch_id, qty) in enumerate(parts)
+    ]
+
+
+# ---- handlers per event type -----------------------------------------------
+
+@dataclass
+class _Ctx:
+    db: AsyncSession
+    actor: Actor
+    data: EventIn
+    item: Item
+    base: dict[str, Any]
+    now: datetime
+
+
+async def _stock_in(ctx: _Ctx) -> list[StockEvent]:
+    db, data, item = ctx.db, ctx.data, ctx.item
+    if data.batch_id is not None:
+        batch = await _own_batch(db, data.batch_id, item)
+    elif data.batch_number:
+        batch = await db.scalar(select(Batch).where(
+            Batch.facility_id == item.facility_id, Batch.item_id == item.id,
+            Batch.batch_number == data.batch_number))
+    else:
+        raise _Rejection("VALIDATION_ERROR")
+    if data.supplier_id is not None:
+        await _own_active(db, Supplier, data.supplier_id, item.facility_id, None)
+    if batch is None:
+        if item.category == "drug" and data.expiry_date is None:
+            raise _Rejection("EXPIRY_REQUIRED")
+        if data.unit_cost_kobo is None or data.unit_cost_kobo < 0:
+            raise _Rejection("VALIDATION_ERROR")
+        batch = Batch(facility_id=item.facility_id, item_id=item.id,
+                      batch_number=data.batch_number, expiry_date=data.expiry_date,
+                      unit_cost_kobo=data.unit_cost_kobo, supplier_id=data.supplier_id,
+                      received_at=data.occurred_at)
+        db.add(batch)
+        await db.flush()
+    # A reused batch keeps its own expiry and cost.
+    warnings = []
+    if batch.expiry_date is not None and batch.expiry_date < lagos_today(ctx.now):
+        warnings.append("EXPIRED_ON_ARRIVAL")  # BE-RULE-05: warning only
+    return [_event(ctx.base, batch_id=batch.id, warnings=warnings)]
+
+
+async def _usage_or_waste(ctx: _Ctx) -> list[StockEvent]:
+    db, data, item = ctx.db, ctx.data, ctx.item
+    if data.type == "WASTE" and data.waste_reason is None:
+        raise _Rejection("REASON_REQUIRED")
+    if data.batch_id is not None:
+        batch = await _own_batch(db, data.batch_id, item)
+        if await batch_on_hand(db, batch.id) < data.quantity:
+            raise _Rejection("INSUFFICIENT_STOCK", {"batch_id": batch.id})
+        return [_event(ctx.base, batch_id=batch.id)]
+    balances = await batch_balances(db, item.id)
+    if data.type == "USAGE":
+        # Expired stock must not be issued to patients; WASTE can still write it off.
+        today = lagos_today(ctx.now)
+        balances = [b for b in balances if b.expiry_date is None or b.expiry_date >= today]
+    return _split(ctx.base, _allocate(balances, data.quantity))
+
+
+async def _count_adjust(ctx: _Ctx) -> list[StockEvent]:
+    """BE-RULE-02: quantity carries the counted amount; store the signed difference."""
+    db, data, item = ctx.db, ctx.data, ctx.item
+    counted = data.quantity
+    if data.batch_id is not None:
+        batch = await _own_batch(db, data.batch_id, item)
+        diff = counted - await batch_on_hand(db, batch.id)
+        return [_event(ctx.base, batch_id=batch.id, quantity=abs(diff),
+                       delta_sign=-1 if diff < 0 else 1)]
+
+    balances = await batch_balances(db, item.id)
+    on_hand = sum(b.on_hand for b in balances)
+    diff = counted - on_hand
+    if diff == 0:
+        events = [_event(ctx.base, batch_id=None, quantity=0, delta_sign=1)]
+    elif diff < 0:
+        events = _split(ctx.base, _allocate(balances, -diff), delta_sign=-1)
+    else:
+        if not balances:
+            raise _Rejection("VALIDATION_ERROR")  # nothing to add the surplus to; log a Stock In
+        newest = max(balances, key=lambda b: (b.received_at, b.batch_id))
+        events = [_event(ctx.base, batch_id=newest.batch_id, quantity=diff, delta_sign=1)]
+    log.info(
+        "item-level count applied: event=%s item=%s counted=%d on_hand=%d difference=%+d "
+        "batches=%s", data.id, item.id, counted, on_hand, diff,
+        [(str(e.batch_id), (e.delta_sign or 1) * e.quantity) for e in events])
+    return events
+
+
+async def _transfer(ctx: _Ctx) -> list[StockEvent]:
+    data = ctx.data
+    if (data.department_id is None or data.to_department_id is None
+            or data.department_id == data.to_department_id):
+        raise _Rejection("VALIDATION_ERROR")
+    on_hand = sum(b.on_hand for b in await batch_balances(ctx.db, ctx.item.id))
+    if data.quantity > on_hand:
+        raise _Rejection("INSUFFICIENT_STOCK")
+    return [_event(ctx.base, batch_id=None)]
+
+
+async def reversal_problem(db: AsyncSession, original: StockEvent | None, actor: Actor,
+                           note: str | None, now: datetime) -> str | None:
+    """BE-RULE-08 checks. Returns an error code, or None when the reversal is allowed."""
+    if original is None or original.facility_id != actor.facility_id:
+        return "NOT_FOUND"
+    if original.type == "REVERSAL" or original.status != "ACCEPTED":
+        return "VALIDATION_ERROR"
+    if actor.role != "admin" and original.user_id != actor.user_id:
+        return "FORBIDDEN"
+    if await _reversed_already(db, original.id):
+        return "ALREADY_REVERSED"
+    if now - original.occurred_at > REVERSAL_WINDOW:
+        return "REVERSAL_WINDOW_CLOSED"
+    if not note or not note.strip():
+        return "VALIDATION_ERROR"
+    effect = signed_quantity(original)
+    if (effect > 0 and original.batch_id is not None
+            and await batch_on_hand(db, original.batch_id) < effect):
+        return "INSUFFICIENT_STOCK"
+    return None
+
+
+async def _reversal(ctx: _Ctx) -> list[StockEvent]:
+    data = ctx.data
+    if data.reverses_event_id is None:
+        raise _Rejection("VALIDATION_ERROR")
+    original = await ctx.db.get(StockEvent, data.reverses_event_id)
+    problem = await reversal_problem(ctx.db, original, ctx.actor, data.note, ctx.now)
+    if problem == "NOT_FOUND" or (original is not None and original.item_id != ctx.item.id):
+        raise _Rejection("INVALID_REFERENCE", {"reverses_event_id": None})
+    if problem:
+        raise _Rejection(problem)
+    return [_event(ctx.base, batch_id=original.batch_id, quantity=original.quantity,
+                   department_id=original.department_id,
+                   to_department_id=original.to_department_id)]
+
+
+_HANDLERS = {
+    "STOCK_IN": _stock_in,
+    "USAGE": _usage_or_waste,
+    "WASTE": _usage_or_waste,
+    "COUNT_ADJUST": _count_adjust,
+    "TRANSFER": _transfer,
+    "REVERSAL": _reversal,
+}
+
+
+# ---- entry point -----------------------------------------------------------
+
+async def apply_event(db: AsyncSession, actor: Actor, data: EventIn, *,
+                      source: str = "MANUAL", now: datetime | None = None) -> LedgerResult:
+    """Validate and store one event (possibly split). The caller commits.
+
+    Raises AppError(INVALID_REFERENCE, 422) without storing anything when the item is
+    unknown or belongs to another facility. Every other problem is stored as a REJECTED row.
+    """
+    now = now or datetime.now(UTC)
+    if stored := await _stored(db, actor.facility_id, data.id):
+        return LedgerResult(stored, replayed=True)
+
+    item = await db.get(Item, data.item_id)
+    if item is None or item.facility_id != actor.facility_id:
+        raise AppError("INVALID_REFERENCE", "Unknown item", status=422,
+                       details={"field": "item_id"})
+    await _lock_item(db, item.id)
+    if stored := await _stored(db, actor.facility_id, data.id):  # lost a race to a duplicate
+        return LedgerResult(stored, replayed=True)
+
+    base: dict[str, Any] = {
+        "id": data.id, "facility_id": actor.facility_id, "type": data.type,
+        "item_id": item.id, "quantity": data.quantity, "note": data.note,
+        "occurred_at": data.occurred_at, "user_id": actor.user_id, "source": source,
+        "client_device_id": data.client_device_id,
+        "department_id": data.department_id, "to_department_id": data.to_department_id,
+        "waste_reason": data.waste_reason if data.type == "WASTE" else None,
+        "reverses_event_id": data.reverses_event_id if data.type == "REVERSAL" else None,
+        "batch_id": None, "warnings": [],
+    }
+    ctx = _Ctx(db=db, actor=actor, data=data, item=item, base=base, now=now)
+    try:
+        await _common_checks(ctx)
+        events = await _HANDLERS[data.type](ctx)
+    except _Rejection as rejection:
+        events = [StockEvent(**{**base, **rejection.overrides, "status": "REJECTED",
+                                "reject_reason": rejection.code})]
+    db.add_all(events)
+    await db.flush()
+    return LedgerResult(events)
+
+
+async def _common_checks(ctx: _Ctx) -> None:
+    data, item = ctx.data, ctx.item
+    if data.type == "COUNT_ADJUST":
+        if data.quantity < 0:
+            raise _Rejection("VALIDATION_ERROR")
+    elif data.type != "REVERSAL" and data.quantity <= 0:
+        raise _Rejection("VALIDATION_ERROR")
+    if not item.is_active:
+        raise _Rejection("INVALID_REFERENCE")
+    if data.department_id is not None:
+        await _own_active(ctx.db, Department, data.department_id, item.facility_id,
+                          "department_id")
+    if data.to_department_id is not None:
+        await _own_active(ctx.db, Department, data.to_department_id, item.facility_id,
+                          "to_department_id")
+
+
+async def waste_values(db: AsyncSession, events: list[StockEvent]) -> dict[uuid.UUID, int]:
+    """BE-RULE-04: waste value = quantity x the batch's unit cost, per accepted WASTE event."""
+    batch_ids = {e.batch_id for e in events
+                 if e.type == "WASTE" and e.status == "ACCEPTED" and e.batch_id}
+    if not batch_ids:
+        return {}
+    costs = dict((await db.execute(
+        select(Batch.id, Batch.unit_cost_kobo).where(Batch.id.in_(batch_ids)))).all())
+    return {e.id: e.quantity * costs[e.batch_id] for e in events
+            if e.type == "WASTE" and e.status == "ACCEPTED" and e.batch_id in costs}

@@ -1,0 +1,348 @@
+# Vastum backend: implementation plan
+
+The phased build plan for the backend, showing what is done and what is still to do.
+Requirements live in [`Functional Spec — Backend.md`](./Functional%20Spec%20—%20Backend.md) (IDs `BE-*`), with metric formulas in the Data Analysis spec (`DA-MET`). If the plan and a spec disagree, the spec wins.
+
+_Last updated: 2026-11-29_
+
+## Status at a glance
+
+| Phase | Scope | Spec IDs | Status |
+|---|---|---|---|
+| 0 | Scaffold, error shape, test harness, Render deploy files | BE-0 | ✅ Done ([PR #1](https://github.com/crackedkdeen001/vastum/pull/1)) |
+| 1 | Data model (core), auth, catalogue | BE-DM-01…05, 12 · BE-AUTH-01…03 · BE-API-01…08 · BE-SYNC-04 | ✅ Done ([PR #1](https://github.com/crackedkdeen001/vastum/pull/1)) |
+| 2 | Ledger: batches, stock events, rules, stock API | BE-DM-06/07 · BE-RULE-01…06, 08 · BE-API-10…15 · BE-VIEW-02 | ✅ Done (committed on `backend/phase-2`, not pushed) |
+| 2b | Invites by email (Resend) with outbox, retries and backoff | BE-API-05, 05a–c · BE-DM-15/16 · BE-MAIL-01…08 | ✅ Done (branch `backend/phase-2b`, not committed) |
+| 3 | Offline sync: push, pull, late events, clock skew | BE-SYNC-01…07 · BE-RULE-07 · BE-AUTH-04 | ⬜ To do |
+| 4 | Analytics views and API, analyst read-only role | BE-VIEW-01…09 · BE-API-20…23, 31 · BE-RULE-09, 10 | ⬜ To do |
+| 5 | Seed generator (placeholder DA-SYN params) | BE-SEED-01…05 | ⬜ To do |
+| 6 | AI job: forecasts, recommendations, Gemini text | BE-AI-01…07 · BE-API-24…27 | ⬜ To do |
+| 7 | File import (CSV / spreadsheet) | BE-IMP-01…06 · BE-API-28…30 | ⬜ To do |
+| 8 | Direct database link (PostgreSQL / MySQL) | BE-DM-11, 13, 14 · BE-IMP-07…13 · BE-API-32…36 | ⬜ To do |
+| 9 | Acceptance pass | BE-AC-01…11 | ⬜ To do |
+
+**Tests:** 262 passing (Phases 0–2b). See [Test layout](#test-layout).
+
+---
+
+## Decisions made
+
+| Topic | Decision |
+|---|---|
+| Stack | Python 3.12, FastAPI, Pydantic v2, PostgreSQL, uv |
+| Async | Fully async: SQLAlchemy 2 async (`AsyncSession`) with the psycopg 3 async driver, async routes, async Alembic env. CPU-bound work (argon2) runs in worker threads (`anyio.to_thread`) |
+| Hosting | Backend and database on **Render, free tier**, via the `render.yaml` Blueprint. Frontend on **Vercel**, with CORS wiring to be finished later |
+| LLM | **Gemini free tier** writes recommendation titles and explanations only, with a template fallback (BE-AI-06) |
+| Seed data | Placeholder DA-SYN parameter files until the analyst delivers `item_parameters.csv` / `region_drivers.csv`, which then replace them with no code change |
+| Invite flow | Invite by email through **Resend**. `POST /users/invite` returns an empty 200 with a `Location` header. The link opens `{FRONTEND_URL}/invite/accept?token=…`. Pending invites live in an `invitation` table, and the user row is created on accept. Emails go through a transactional outbox with retries and backoff (BE-MAIL). This replaces the earlier temporary-password flow |
+| Count adjustments | Item-level counts allowed without `batch_id`: a shortfall comes off batches in FEFO order (split with a shared `group_id`), a surplus goes to the newest batch, and each one is written to the application log. Zero-difference counts are stored with quantity 0. Recorded in BE-RULE-02 / BE-DM-07 |
+| DB link in MVP | Direct read-only PostgreSQL/MySQL link is MVP (PRD F7 updated) |
+| Alerts | The `alert` table is MVP for `CONNECTION_FAILING` (BE-IMP-12) and `STOCK_CONFLICT` (BE-RULE-07), with a `connection_id` field. The other alert types and the alerts screen stay Post-MVP. Recorded in BE-DM-11 |
+| Catalogue versions | `version` on departments, items and suppliers (per BE-SYNC-04). A PATCH without `version` means last write wins |
+| Migrations | Each phase adds only the tables it needs (rather than one big migration in Phase 1) |
+
+## Working method (TDD)
+
+1. **Before each phase**, draft a plan: what will be built, which spec IDs it covers, and which files change. Get approval before building.
+2. **For each feature**, write the tests first in **Arrange / Act / Assert** form, see them fail, implement, see them pass, then refactor.
+3. **Test names carry spec IDs**, e.g. `test_be_sync_04_patch_with_stale_version_returns_current_record`.
+4. **Every bug** gets a regression test first (`test_regression_*`), then the fix, then a full re-run.
+5. **A phase is done** only when the full suite is green, lint (`ruff`) is clean, and a live smoke test passes.
+
+## Test layout
+
+Tests are grouped by category. Run one group with `uv run pytest tests/<group>`.
+
+| Folder | What it covers | Tests |
+|---|---|---|
+| `tests/core/` | App plumbing and BE-0 conventions: config (Render URL normalisation, secrets), CORS, error shape, health, pagination, log redaction and app logging | 25 |
+| `tests/auth/` | Register, login, refresh, `/me`, token rules (BE-AUTH, BE-API-01…04), and invites: invite, preview, accept, status (BE-API-05/05a–c) | 43 |
+| `tests/catalogue/` | Departments, items, suppliers: CRUD, soft delete, versions / `STALE_VERSION`, tenancy, permissions (BE-API-06…08) | 54 |
+| `tests/ledger/` | Stock events and rules: stock in, usage/waste, count adjust, transfer, reversal, idempotency, the events and stock APIs, immutability, Phase 2 regressions (BE-RULE, BE-API-10…15) | 106 |
+| `tests/mail/` | Outgoing email: outbox worker, Resend client against a mocked API, backoff schedule (BE-MAIL) | 34 |
+| `tests/support/` | Shared helpers, not tests: `factories.py`, `ledger_helpers.py`, `invite_helpers.py`, `email_fakes.py` | — |
+
+New tests go in the folder for their category. Regression tests are named `test_regression_*` and sit next to the feature they guard.
+
+## Cross-cutting design
+
+- **Errors (BE-0).** `AppError(code, message, status, details)`. All errors render as `{"error": {code, message, details}}`, including validation (422), 401/403/404/405, and unhandled errors (`INTERNAL_ERROR`, with no internals leaked).
+- **Tenancy.** Every query filters on the caller's `facility_id`. Another facility's row returns 404, or `INVALID_REFERENCE` for events.
+- **Pagination.** Opaque base64 keyset cursor; responses are `{data: [...], next_cursor}`. Default limit 50, max 200.
+- **Time.** `timestamptz` stored in UTC. Every API timestamp is returned in UTC (`UTCDateTime`), and DB sessions run in UTC. Reporting uses Africa/Lagos dates.
+- **Money.** Integer kobo everywhere. Never floats.
+- **Sync cursor (BE-DM-12).** A global `sync_seq` sequence, assigned by a BEFORE INSERT/UPDATE trigger on each table that clients sync.
+- **Concurrency.** `pg_advisory_xact_lock` per item around validate-and-insert. Each event commits on its own. Verified with concurrent requests.
+
+## Local development
+
+```bash
+# DB: local Postgres (role vastum / databases vastum, vastum_test, source_db), or `docker compose up -d db`
+cd backend
+cp .env.example .env
+uv sync
+uv run alembic upgrade head
+uv run fastapi dev app/main.py   # http://localhost:8000/docs
+uv run pytest                    # uses vastum_test, rolls back per test
+uv run ruff check app tests
+```
+
+Deploying to Render is covered in [`README.md`](./README.md#deploy-on-render).
+
+---
+
+## Phase 0: Scaffold ✅
+
+**Built:**
+- `app/main.py`: `create_app(settings)`, all routes under `/api/v1`, CORS middleware, error handlers.
+- `app/core/config.py`: pydantic-settings. Rewrites Render-style `postgres://` URLs to `postgresql+psycopg://`, parses `CORS_ORIGINS`, and refuses to start in production with a `JWT_SECRET` under 32 characters.
+- `app/core/db.py`: async engine (small pool for Render), `async_sessionmaker`, `get_db`.
+- `app/core/errors.py`: the single error shape.
+- `app/api/v1/health.py`: `GET /api/v1/health` checks the database.
+- `alembic/` with an async env; `0000_initial` (empty).
+- `tests/conftest.py`: migrates `vastum_test` once. Each test gets its own connection and an outer transaction that is rolled back, plus an `httpx.AsyncClient` against the app.
+- Deploy files: `render.yaml` (`vastum-db` + `vastum-api`, free tier), `scripts/start.sh` (migrate, then uvicorn on `$PORT`), `docker-compose.yml`, `.python-version` (3.12).
+
+**Tests:** `test_health.py`, `test_errors.py`, `test_config.py`, `test_cors.py`.
+
+## Phase 1: Data model, auth, catalogue ✅
+
+**Built:**
+- Migration `0001_core`: `facility`, `app_user`, `department`, `item`, `supplier`.
+  - CHECK constraints on role, category and the numeric fields.
+  - Unique `lower(email)`, and unique `(facility_id, lower(name))` on the catalogue tables.
+  - The `sync_seq` sequence plus `assign_sync_seq` / `touch_row` triggers.
+- `app/core/security.py`:
+  - argon2id hashing, with async wrappers that run in a worker thread.
+  - 15 min access and 30 day refresh JWTs, with a `typ` claim so neither can stand in for the other.
+- `app/core/deps.py`: `current_user`, `require_role`, `AdminOnly`, `AnyRole`.
+- `app/core/pagination.py`: keyset on `(lower(name), id)`.
+- `app/api/v1/auth.py`:
+  - register (creates the facility and its admin), login (same timing whether or not the email exists), refresh, `/me`.
+  - invite, with a temporary password.
+- `app/api/v1/catalogue.py` + `app/services/catalogue.py`:
+  - departments, items (`?search=` with wildcards escaped, `?category=`), suppliers.
+  - Admin-only writes, soft delete, and `STALE_VERSION` on a stale PATCH.
+
+**Tests:** `test_auth.py`, `test_users.py`, `test_catalogue.py` (parametrized over all three resources), `test_pagination.py`.
+
+**Regressions fixed:**
+- PATCH required `name`, which broke soft delete.
+- `null` on a required field reached the database instead of returning a 422.
+
+## Phase 2: Ledger and events ✅
+
+**Built:**
+- Migration `0002_ledger`:
+  - The `batch` table, unique on `(facility_id, item_id, batch_number)`.
+  - The `stock_event` table, with CHECK constraints for type, reason, source, status, quantity, required batch and count sign.
+  - A unique index allowing one accepted reversal per event.
+  - Sync triggers on both tables.
+  - An **immutability trigger** that blocks UPDATE and DELETE on `stock_event` (BE-0).
+  - `ledger_effective_event`: accepted events, net of reversals, with `signed_qty`.
+  - `vw_stock_on_hand` (BE-VIEW-02), using a LATERAL per-batch sum so item and facility filters stay cheap.
+- `app/services/ledger.py`, the single home of the rules. `apply_event(db, actor, data, source=..., now=...)` works through:
+  1. A duplicate id returns the stored result, with all split parts in order (RULE-06).
+  2. An unknown or foreign item gets a 422 and isn't stored.
+  3. The item is locked (`pg_advisory_xact_lock`) so concurrent requests can't double-spend stock.
+  4. Common checks: quantity, inactive item, department references.
+  5. A handler for each event type:
+     - STOCK_IN creates or reuses the batch. A reused batch keeps its expiry and cost. Missing expiry on a drug is `EXPIRY_REQUIRED`. An already-expired batch gets the `EXPIRED_ON_ARRIVAL` warning.
+     - USAGE and WASTE auto-pick earliest expiry first, falling back to earliest received, and split with a shared `group_id`. USAGE skips expired batches.
+     - COUNT_ADJUST works at batch level or item level, and records zero-difference counts. Item-level counts are logged on the `app.ledger` logger.
+     - TRANSFER needs two different departments and doesn't change facility on-hand.
+     - REVERSAL follows RULE-08.
+  6. Rejections are stored with their reason code.
+- `app/api/v1/events.py`:
+  - `POST /events`: 201 for a new event, 200 for a replayed id. The response is `{events: [...]}` with `waste_value_kobo` and `warnings`.
+  - `POST /events/bulk`: up to 200 events, applied in `occurred_at` order, each committed on its own, results returned in input order.
+  - `GET /events`: filters, newest first, keyset cursor.
+  - `POST /events/{id}/reverse`: errors 403 / 404 / 409 / 422.
+- `app/api/v1/stock.py`:
+  - `GET /stock`: per item, including items with zero stock. Filters: `item_id`, `category`, `department_id` (items with activity there) and `below_reorder`. Paginated.
+  - `GET /stock/{item_id}/batches`: batches with stock, earliest expiry first, undated batches last. Paginated.
+- Generic `keyset_page()` in `app/core/pagination.py`, shared by every list endpoint.
+
+**Decisions applied:**
+- Events return 201, or 200 on replay.
+- `POST /events` always returns `{events: [...]}`.
+- `warnings` is stored and returned. This is now in BE-DM-07 / BE-API-10.
+- An unknown or foreign item gets a 422 and isn't stored.
+- USAGE auto-pick skips expired batches. This is now in BE-RULE-03.
+- `/stock?department_id=` means "items with activity in that department".
+- Both stock endpoints are paginated.
+- Stock events are immutable at the DB level.
+- All defaults from the Phase 2 review apply.
+
+**Tests:**
+- `test_ledger_stock_in.py`, `test_ledger_usage_waste.py`, `test_ledger_count.py`, `test_ledger_transfer.py`, `test_ledger_reversal.py`, `test_ledger_idempotency.py` (BE-AC-01)
+- `test_events_api.py` (includes BE-AC-02 and immutability), `test_stock_api.py`
+
+**Regressions fixed:**
+- Timestamps came back in the client's offset on the first response but in the DB session's time zone on a replay, so replays weren't identical. All output timestamps are now UTC, and DB sessions run in UTC.
+- A rejected STOCK_IN with a foreign supplier crashed, because the code tried to clear a field the event table doesn't have.
+
+**Verified live:**
+- 20 concurrent usages against 10 in stock gave exactly 10 accepted and 10 rejected, and on-hand ended at 0.
+- Migration 0002 downgrades and upgrades cleanly.
+
+## Phase 2b: Invites by email ✅
+
+**Flow:**
+1. An admin calls `POST /users/invite` with `{email, role, full_name?}`.
+2. In **one transaction**, the backend stores an `invitation` holding only the SHA-256 hash of a random token, plus an `email_outbox` row holding the token encrypted.
+3. It returns an **empty 200** with a `Location` header pointing at `/api/v1/users/invites/{id}`.
+4. A background task makes the first delivery attempt through Resend. A worker runs every 30 s (and on startup) to retry and recover.
+5. The invitee opens `{FRONTEND_URL}/invite/accept?token=…`. The page calls `GET /auth/invites/{token}` to show the facility and role, then `POST /auth/accept-invite` with a password. That creates the user and logs them in.
+
+**Built:**
+- Migration `0003_invites`:
+  - The `invitation` table, with at most one pending invite per email.
+  - The `email_outbox` table. A database CHECK forces the payload to be wiped once a row is SENT, FAILED or CANCELLED.
+  - An index that finds rows due for sending quickly.
+- `app/services/invites.py`:
+  - Creating an invite. Inviting an existing user gives 409. Re-inviting revokes the old link and cancels its email. A pending invite at another facility gives 409, unless it has expired.
+  - Token lookup: `INVITE_INVALID` or `INVITE_EXPIRED`.
+  - Accepting: single use, the full name is required if the invite has none, and the email can't already be taken.
+- `app/services/email/`:
+  - `sender.py`: `ResendSender`, async `httpx`, `Idempotency-Key` = outbox row id. 5xx, 409, 429 and network errors are retried, honouring `Retry-After`. 400, 401, 403, 404 and 422 are fatal. The API key is scrubbed from errors.
+  - `backoff.py`: 30 s × 2ⁿ, half fixed and half random, capped at 1 h, at most 10 attempts.
+  - `outbox.py`: claims due rows with `FOR UPDATE SKIP LOCKED`, recovers rows stuck in SENDING after 5 min, cancels email for invites that were accepted, revoked or expired, and wipes secrets.
+  - `templates.py`: HTML and text email.
+  - `dispatch.py`: the sender, the post-request kick, and the worker.
+- Endpoints:
+  - `POST /users/invite`
+  - `GET /auth/invites/{token}`
+  - `POST /auth/accept-invite`
+  - `GET /users/invites/{id}`: invite status plus delivery status, never the token.
+- `app/core/crypto.py`: Fernet encryption at rest, using `APP_ENCRYPTION_KEY`, or a key derived from `JWT_SECRET` in development.
+- `app/core/logging.py`: invite tokens are redacted from uvicorn access logs, and `app.*` INFO logs go to stderr.
+- APScheduler in the app lifespan, switched on and off by `ENABLE_SCHEDULER`.
+- New settings: `RESEND_API_KEY`, `RESEND_BASE_URL`, `EMAIL_FROM`, `FRONTEND_URL`, `INVITE_TTL_HOURS`, `APP_ENCRYPTION_KEY`. All are added to `render.yaml`.
+- The temporary-password invite was removed, including `generate_temporary_password`.
+
+**Spec:**
+- BE-API-05 rewritten, and BE-API-05a/b/c added.
+- BE-DM-15 (`invitation`) and BE-DM-16 (`email_outbox`).
+- New BE-MAIL-01…08 section.
+- Error codes `INVITE_INVALID` and `INVITE_EXPIRED`.
+
+**Regressions fixed (found live):**
+- A second app instance without `RESEND_API_KEY` kept pushing due emails a minute into the future, starving the instance that could send them. Unconfigured workers now leave rows untouched (BE-MAIL-05 updated).
+- `app.*` INFO logs were dropped under uvicorn because no handler was attached. That included the item-level count entry BE-RULE-02 requires. Fixed.
+
+**Verified live:**
+- An invite returned an empty 200 with `Location`.
+- A stand-in Resend failed twice with 503. The invite was delivered on attempt 3, and all 3 calls carried **one** idempotency key.
+- Two concurrent workers on 8 queued emails claimed 4 each, with **0 duplicates**, and every payload was wiped.
+- `GET /auth/invites/<token>` was logged as `/auth/invites/[redacted]`.
+
+**Open:**
+- No Resend domain is verified yet. Until there is one, `onboarding@resend.dev` only delivers to the Resend account owner's address.
+- The frontend needs the `/invite/accept?token=…` page.
+
+## Phase 3: Offline sync ⬜
+
+- **`POST /sync/push`** `{device_id, events ≤ 200}`. Events are sorted by `occurred_at` and each goes through `apply_event` in its own transaction (SYNC-07). Returns results in input order plus `server_cursor`. `/events/bulk` shares this code path.
+- **`GET /sync/pull?since=`** returns:
+  - items, departments, suppliers, batches and events with `sync_seq > since`, at most 1,000 rows per page with `next_cursor`;
+  - on the first pull, only the last 90 days of events;
+  - a stock snapshot per item;
+  - open recommendations.
+- **Late events (RULE-07).** Validate against on-hand as of `occurred_at`. If a later balance goes negative, accept the event anyway and raise a `STOCK_CONFLICT` alert.
+- **Clock skew (SYNC-06).** If `occurred_at` is more than 5 minutes in the future, replace it with `recorded_at` and set `clock_skew`. This needs a new column (gap G6).
+- **BE-AUTH-04.** Offline events keep the `user_id` of whoever logged them, even if that user's token expired before sync.
+- **Tests:** BE-AC-04 (200 events with 3 invalid → 197 accepted, 3 reasons returned), pull paging, the first-pull 90-day window.
+
+## Phase 4: Analytics views and API ⬜
+
+- **Views** (one migration, following the DA-MET formulas): `vw_event_valued` (the base), `vw_stock_on_hand`, `vw_spend_monthly`, `vw_waste_detail`, `vw_usage_weekly`, `vw_expiry_risk`, `vw_stockouts`, `vw_recommendations`, `vw_facility_quarterly` (`"2020 Q2"` format, joined on `system_code`).
+- **API:** `/analytics/summary`, `/analytics/waste?group_by=`, `/analytics/trend?interval=`, `/analytics/expiry-risk?days=`, `/config/dashboard`.
+- **`analyst_ro` role:** SELECT on the `vw_*` views only. It is created only when `ANALYST_DB_PASSWORD` is set. On Render, a missing CREATEROLE privilege logs a warning instead of crashing, and the analyst connects with the external URL plus `sslmode=require`.
+- **Tests:** BE-AC-03 (waste value), BE-AC-05 (API totals equal view totals), stockout counting (RULE-10), expired-on-shelf (RULE-09).
+
+## Phase 5: Seed generator ⬜
+
+- **Placeholder params:** `app/seed/params/item_parameters.csv` (about 45 items) and `region_drivers.csv` (2018 Q1–2024 Q4, indexed so the 2019 average is 1.0).
+- **Generator:**
+  - Week-by-week simulation with a seeded `numpy.random.Generator`.
+  - Demand driven by the drivers, with 15–30% noise.
+  - Over-ordering by 20–50%.
+  - In the Acute Pandemic phase: 2× panic buying and 50% longer lead times.
+  - Expiry tuned to 7–10% overall and about 13% in Theatre, plus 2–4% other waste.
+- **Planted stories (SEED-05):** respiratory stockouts in the Acute Pandemic phase, an expiry pile-up in Recovery, and a theatre surge.
+- **Validation (SEED-03):** events go through the same pure rule functions against in-memory state, then are bulk-inserted with `COPY`.
+- **CLI:** `uv run python -m app.seed.cli --seed 42 --reset`. Deterministic (SEED-04).
+
+## Phase 6: AI job ⬜
+
+- **Forecast (AI-01):** a 4-week moving average when there are fewer than 8 weeks of history, otherwise exponential smoothing (placeholder settings until DA-MOD). Forecasts 8 weeks ahead.
+- **Recommendations:** reorder (AI-02), expiry risk (AI-03), overstock (AI-04) and waste anomaly (AI-05) are pure functions that produce evidence JSON. Every number is computed in code.
+- **De-duplication (AI-07):** one OPEN recommendation per (type, item, department), updated in place.
+- **Explanation (AI-06):** Gemini with a fixed prompt and JSON output (title ≤ 80 characters, explanation ≤ 300). Calls are throttled and capped per run for the free tier, and any failure falls back to a template.
+- **Scheduling:**
+  - The nightly run is an APScheduler cron at 02:00 Africa/Lagos.
+  - `POST /ai/run` returns `{job_id, status}`. Recording job status needs gap G4.
+  - A CLI, `python -m app.jobs ai-run`, is added because free Render services sleep.
+- **API:** `/forecasts`, `/recommendations`, `PATCH /recommendations/{id}`, `/ai/run`.
+
+## Phase 7: File import ⬜
+
+- **Upload:** files up to 5 MB, CSV or xlsx. Detect the header row and return the first 20 rows. Store the file under `uploads/{job_id}` with its sha256 (gap G3).
+- **Preview:** validates the mapping (`IMPORT_MAPPING_INVALID`) and validates the first 50 rows without importing anything.
+- **Commit:**
+  - Item, department and supplier names are matched case-insensitively, creating any that are missing.
+  - Dates are accepted as `YYYY-MM-DD` or `DD/MM/YYYY`, and NGN is converted to kobo.
+  - Rows go through `apply_event` with `source=IMPORT`.
+- **Idempotency (IMP-06):** event id = `uuid5(file_hash, row_no)`. BE-AC-08: importing the same file twice imports it once.
+
+## Phase 8: Direct database link ⬜
+
+- **Tables:** `db_connection`, `sync_run`, `alert`. `stock_event.source` gains `DB_SYNC`.
+- **Adapters:** psycopg for PostgreSQL and PyMySQL for MySQL, behind one `SourceAdapter` interface: `test`, `list_tables`, `columns`, `preview`, `primary_key`, `fetch_since`. Sync drivers run in threads.
+- **Test connection (IMP-07):** 10 s timeout (`CONNECTION_FAILED`), then a read-only privilege check (`NOT_READ_ONLY`).
+- **At query time:** every read runs in a read-only transaction. Table and column names come from the mapped allow-list, and values are parameterised.
+- **Incremental pull (IMP-09):** `cursor_col > last` in cursor order, at most 5,000 rows. The first sync covers the last 12 months.
+- **Deterministic ids (IMP-11):** `uuid5(connection_id, source_pk)`. Detecting the source primary key needs gap G7.
+- **Schedule (IMP-10):** a tick every 5 minutes runs due connections, with a per-connection advisory lock so runs never overlap.
+- **Failure (IMP-12):** after 3 failed runs in a row, status becomes `FAILING` and a `CONNECTION_FAILING` alert is raised.
+- **Security (IMP-13):** Fernet-encrypted password, write-only in the API, redacted from logs and errors.
+- **Tests:** BE-AC-09 (a read-write account is refused), BE-AC-10 (no duplicates, new rows arrive), BE-AC-11 (the password never appears in any response or log), all against `source_db`.
+
+## Phase 9: Acceptance pass ⬜
+
+- `tests/test_acceptance.py` has one test per BE-AC-01…11.
+- BE-AC-06 runs on a small seeded dataset with the LLM stubbed: at least 5 OPEN recommendations, including EXPIRY_RISK, REORDER and WASTE_ANOMALY.
+- Then a full manual run-through:
+  1. seed;
+  2. log events through Swagger;
+  3. push and pull offline events;
+  4. run the AI job;
+  5. import a file;
+  6. link `source_db`;
+  7. deploy the Render Blueprint.
+
+---
+
+## Open spec gaps
+
+| ID | Gap | Proposal | Needed in |
+|---|---|---|---|
+| G1 | Where STOCK_CONFLICT is stored | ✅ Resolved: `alert` table (BE-DM-11) | Phase 3 |
+| G2 | How an invited user gets a password | ✅ Resolved: one-time temporary password (BE-API-05) | Phase 1 |
+| G5 | COUNT_ADJUST without a batch, and a zero difference | ✅ Resolved: item-level counts, zero stored as quantity 0 (BE-RULE-02) | Phase 2 |
+| G3 | `import_job` has no `file_hash` | Add a `file_hash` column | Phase 7 |
+| G4 | `/ai/run` returns `job_id` but there is no job table | Add a small `ai_job` table (status, started/finished, error) | Phase 6 |
+| G6 | `clock_skew` flag not in BE-DM-07 | Add a boolean column on `stock_event` | Phase 3 |
+| G7 | `db_connection` has no source primary-key field | Detect it at preview and store it (`pk_column`). Refuse tables without a PK | Phase 8 |
+
+## Known risks and notes
+
+- **Render free tier:**
+  - Web services sleep when idle, so the in-process jobs (nightly AI run, DB-link syncs) won't fire while it's asleep. For the demo, wake the service and trigger `POST /ai/run`.
+  - Free Postgres expires after 30 days.
+- **Postgres versions:** local is 18, while Render and Docker use 16. Run the suite against 16 before deploying.
+- **Blueprint not yet deployed:** the first Render deploy is still unverified. Secrets to set in the dashboard: `CORS_ORIGINS`, `GEMINI_API_KEY`, `DASHBOARD_EMBED_URL`, `ANALYST_DB_PASSWORD`, `CONNECTION_ENCRYPTION_KEY`.
+- **No CI yet:** tests run locally only. Optional: a GitHub Actions workflow with a Postgres service.
+- **Resend:** no verified sending domain yet, so invites only reach the Resend account owner until one is added. Invites queue safely if `RESEND_API_KEY` is missing.
+- **Inputs from the data analyst:** DA-MOD forecast settings (Phase 6), DA-SYN parameter files (Phase 5, placeholders until then), and the dashboard embed URL (Phase 4).
