@@ -1,10 +1,9 @@
 import uuid
-from datetime import datetime
 from typing import Literal
 
 from pydantic import EmailStr, Field, field_validator
 
-from app.schemas.common import ORMModel, StrictModel
+from app.schemas.common import ORMModel, StrictModel, UTCDateTime
 
 Role = Literal["admin", "logger", "viewer"]
 
@@ -17,7 +16,7 @@ class FacilityOut(ORMModel):
     timezone: str
     currency: str
     system_code: str | None
-    created_at: datetime
+    created_at: UTCDateTime
 
 
 class UserOut(ORMModel):
@@ -27,7 +26,7 @@ class UserOut(ORMModel):
     email: str
     role: Role
     is_active: bool
-    created_at: datetime
+    created_at: UTCDateTime
 
 
 class MeOut(UserOut):

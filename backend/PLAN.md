@@ -11,7 +11,7 @@ _Last updated: 2026-11-29_
 |---|---|---|---|
 | 0 | Scaffold, error shape, test harness, Render deploy files | BE-0 | ✅ Done ([PR #1](https://github.com/crackedkdeen001/vastum/pull/1)) |
 | 1 | Data model (core), auth, catalogue | BE-DM-01…05, 12 · BE-AUTH-01…03 · BE-API-01…08 · BE-SYNC-04 | ✅ Done ([PR #1](https://github.com/crackedkdeen001/vastum/pull/1)) |
-| 2 | Ledger: batches, stock events, rules, stock API | BE-DM-06/07 · BE-RULE-01…06, 08 · BE-API-10…15 · BE-VIEW-02 | ⏸ Drafted, on hold. Decisions to confirm below |
+| 2 | Ledger: batches, stock events, rules, stock API | BE-DM-06/07 · BE-RULE-01…06, 08 · BE-API-10…15 · BE-VIEW-02 | ✅ Done (branch `backend/phase-2`, not yet merged) |
 | 3 | Offline sync: push, pull, late events, clock skew | BE-SYNC-01…07 · BE-RULE-07 · BE-AUTH-04 | ⬜ To do |
 | 4 | Analytics views and API, analyst read-only role | BE-VIEW-01…09 · BE-API-20…23, 31 · BE-RULE-09, 10 | ⬜ To do |
 | 5 | Seed generator (placeholder DA-SYN params) | BE-SEED-01…05 | ⬜ To do |
@@ -20,7 +20,7 @@ _Last updated: 2026-11-29_
 | 8 | Direct database link (PostgreSQL / MySQL) | BE-DM-11, 13, 14 · BE-IMP-07…13 · BE-API-32…36 | ⬜ To do |
 | 9 | Acceptance pass | BE-AC-01…11 | ⬜ To do |
 
-**Tests:** 99 passing (Phases 0–1).
+**Tests:** 205 passing (Phases 0–2).
 
 ---
 
@@ -53,10 +53,10 @@ _Last updated: 2026-11-29_
 - **Errors (BE-0).** `AppError(code, message, status, details)`. All errors render as `{"error": {code, message, details}}`, including validation (422), 401/403/404/405, and unhandled errors (`INTERNAL_ERROR`, with no internals leaked).
 - **Tenancy.** Every query filters on the caller's `facility_id`. Another facility's row returns 404, or `INVALID_REFERENCE` for events.
 - **Pagination.** Opaque base64 keyset cursor; responses are `{data: [...], next_cursor}`. Default limit 50, max 200.
-- **Time.** `timestamptz` stored in UTC, returned as ISO 8601. Reporting uses Africa/Lagos dates.
+- **Time.** `timestamptz` stored in UTC. Every API timestamp is returned in UTC (`UTCDateTime`), and DB sessions run in UTC. Reporting uses Africa/Lagos dates.
 - **Money.** Integer kobo everywhere. Never floats.
 - **Sync cursor (BE-DM-12).** A global `sync_seq` sequence, assigned by a BEFORE INSERT/UPDATE trigger on each table that clients sync.
-- **Concurrency (planned, Phase 2).** `pg_advisory_xact_lock` per item around validate-and-insert. Each event commits on its own.
+- **Concurrency.** `pg_advisory_xact_lock` per item around validate-and-insert. Each event commits on its own. Verified with concurrent requests.
 
 ## Local development
 
@@ -114,47 +114,61 @@ Deploying to Render is covered in [`README.md`](./README.md#deploy-on-render).
 - PATCH required `name`, which broke soft delete.
 - `null` on a required field reached the database instead of returning a 422.
 
-## Phase 2: Ledger and events ⏸ (drafted, on hold)
+## Phase 2: Ledger and events ✅
 
-**Scope:**
-- `batch` (BE-DM-06) and `stock_event` (BE-DM-07).
-- `services/ledger.py`: the single home of the rules. Sync, import and seed reuse it.
-- `POST /events`, `POST /events/bulk`, `GET /events`, `POST /events/{id}/reverse`, `GET /stock`, `GET /stock/{item_id}/batches`.
-- The `vw_stock_on_hand` view.
+**Built:**
+- Migration `0002_ledger`:
+  - The `batch` table, unique on `(facility_id, item_id, batch_number)`.
+  - The `stock_event` table, with CHECK constraints for type, reason, source, status, quantity, required batch and count sign.
+  - A unique index allowing one accepted reversal per event.
+  - Sync triggers on both tables.
+  - An **immutability trigger** that blocks UPDATE and DELETE on `stock_event` (BE-0).
+  - `ledger_effective_event`: accepted events, net of reversals, with `signed_qty`.
+  - `vw_stock_on_hand` (BE-VIEW-02), using a LATERAL per-batch sum so item and facility filters stay cheap.
+- `app/services/ledger.py`, the single home of the rules. `apply_event(db, actor, data, source=..., now=...)` works through:
+  1. A duplicate id returns the stored result, with all split parts in order (RULE-06).
+  2. An unknown or foreign item gets a 422 and isn't stored.
+  3. The item is locked (`pg_advisory_xact_lock`) so concurrent requests can't double-spend stock.
+  4. Common checks: quantity, inactive item, department references.
+  5. A handler for each event type:
+     - STOCK_IN creates or reuses the batch. A reused batch keeps its expiry and cost. Missing expiry on a drug is `EXPIRY_REQUIRED`. An already-expired batch gets the `EXPIRED_ON_ARRIVAL` warning.
+     - USAGE and WASTE auto-pick earliest expiry first, falling back to earliest received, and split with a shared `group_id`. USAGE skips expired batches.
+     - COUNT_ADJUST works at batch level or item level, and records zero-difference counts. Item-level counts are logged on the `app.ledger` logger.
+     - TRANSFER needs two different departments and doesn't change facility on-hand.
+     - REVERSAL follows RULE-08.
+  6. Rejections are stored with their reason code.
+- `app/api/v1/events.py`:
+  - `POST /events`: 201 for a new event, 200 for a replayed id. The response is `{events: [...]}` with `waste_value_kobo` and `warnings`.
+  - `POST /events/bulk`: up to 200 events, applied in `occurred_at` order, each committed on its own, results returned in input order.
+  - `GET /events`: filters, newest first, keyset cursor.
+  - `POST /events/{id}/reverse`: errors 403 / 404 / 409 / 422.
+- `app/api/v1/stock.py`:
+  - `GET /stock`: per item, including items with zero stock. Filters: `item_id`, `category`, `department_id` (items with activity there) and `below_reorder`. Paginated.
+  - `GET /stock/{item_id}/batches`: batches with stock, earliest expiry first, undated batches last. Paginated.
+- Generic `keyset_page()` in `app/core/pagination.py`, shared by every list endpoint.
 
-**Rules covered:**
-- RULE-01: on-hand is worked out from events, net of reversals. TRANSFER doesn't change facility on-hand.
-- RULE-02: count to difference, including item-level and zero-difference counts.
-- RULE-03: FEFO, falling back to FIFO, auto-pick with splits sharing a `group_id`.
-- RULE-04: valuation at batch cost, with `waste_value_kobo` returned.
-- RULE-05: rejections are stored with a reason (`INSUFFICIENT_STOCK`, `EXPIRY_REQUIRED`, `REASON_REQUIRED`, `INVALID_REFERENCE`, quantity ≤ 0). `EXPIRED_ON_ARRIVAL` is a warning only.
-- RULE-06: idempotent on the client id.
-- RULE-08: reversals are owner/admin only, within 30 days, at most once, require a note, and can't push stock below zero.
+**Decisions applied:**
+- Events return 201, or 200 on replay.
+- `POST /events` always returns `{events: [...]}`.
+- `warnings` is stored and returned. This is now in BE-DM-07 / BE-API-10.
+- An unknown or foreign item gets a 422 and isn't stored.
+- USAGE auto-pick skips expired batches. This is now in BE-RULE-03.
+- `/stock?department_id=` means "items with activity in that department".
+- Both stock endpoints are paginated.
+- Stock events are immutable at the DB level.
+- All defaults from the Phase 2 review apply.
 
-**Tests to write first:**
-- Each rejection reason, with the row stored (BE-AC-02).
-- FEFO split across batches.
-- Reversal rules.
-- Duplicate post creates one row (BE-AC-01).
-- Waste value = quantity × unit cost.
-- TRANSFER is neutral.
-- `/stock` filters.
+**Tests:**
+- `test_ledger_stock_in.py`, `test_ledger_usage_waste.py`, `test_ledger_count.py`, `test_ledger_transfer.py`, `test_ledger_reversal.py`, `test_ledger_idempotency.py` (BE-AC-01)
+- `test_events_api.py` (includes BE-AC-02 and immutability), `test_stock_api.py`
 
-**Files:**
-- `alembic/versions/0002_ledger.py`
-- `app/models/{batch,event}.py`
-- `app/schemas/{events,stock}.py`
-- `app/services/ledger.py`
-- `app/api/v1/{events,stock}.py`
-- `tests/test_ledger_*.py`
+**Regressions fixed:**
+- Timestamps came back in the client's offset on the first response but in the DB session's time zone on a replay, so replays weren't identical. All output timestamps are now UTC, and DB sessions run in UTC.
+- A rejected STOCK_IN with a foreign supplier crashed, because the code tried to clear a field the event table doesn't have.
 
-**Decisions to confirm before starting:**
-1. A new event returns 201, whether accepted or rejected, with `status` / `reject_reason` in the body. A replayed id returns 200 with the stored row.
-2. An unknown `item_id`, or one from another facility, returns 422 `INVALID_REFERENCE` and is **not stored** (an FK can't hold an id that doesn't exist, and storing another facility's id would leak across tenants). An inactive own-facility item is stored as REJECTED.
-3. USAGE auto-pick skips expired batches, so expired stock isn't issued to patients. WASTE still picks them. Needs a spec note.
-4. Add a `warnings` response field for `EXPIRED_ON_ARRIVAL`.
-5. `GET /stock?department_id=` means "items with activity in that department", because on-hand is tracked per facility, not per department.
-6. A DB trigger blocks UPDATE/DELETE on `stock_event`, so immutability (BE-0) is enforced by the database.
+**Verified live:**
+- 20 concurrent usages against 10 in stock gave exactly 10 accepted and 10 rejected, and on-hand ended at 0.
+- Migration 0002 downgrades and upgrades cleanly.
 
 ## Phase 3: Offline sync ⬜
 
@@ -250,7 +264,6 @@ Deploying to Render is covered in [`README.md`](./README.md#deploy-on-render).
 | G4 | `/ai/run` returns `job_id` but there is no job table | Add a small `ai_job` table (status, started/finished, error) | Phase 6 |
 | G6 | `clock_skew` flag not in BE-DM-07 | Add a boolean column on `stock_event` | Phase 3 |
 | G7 | `db_connection` has no source primary-key field | Detect it at preview and store it (`pk_column`). Refuse tables without a PK | Phase 8 |
-| — | Phase 2 decisions 1–6 above | See Phase 2 | Phase 2 |
 
 ## Known risks and notes
 

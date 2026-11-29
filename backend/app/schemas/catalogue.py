@@ -1,10 +1,9 @@
 import uuid
-from datetime import datetime
 from typing import Literal
 
 from pydantic import Field
 
-from app.schemas.common import ORMModel, StrictModel
+from app.schemas.common import ORMModel, StrictModel, UTCDateTime
 
 Category = Literal["drug", "consumable", "reagent", "equipment", "other"]
 Name = Field(min_length=1, max_length=200)
@@ -17,8 +16,8 @@ class _CatalogueOut(ORMModel):
     name: str
     is_active: bool
     version: int
-    created_at: datetime
-    updated_at: datetime
+    created_at: UTCDateTime
+    updated_at: UTCDateTime
 
 
 class _PatchBase(StrictModel):
