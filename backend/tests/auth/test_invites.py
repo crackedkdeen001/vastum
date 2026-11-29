@@ -163,7 +163,7 @@ async def test_be_api_05b_accept_creates_user_and_logs_them_in(client, db, admin
     inv_id, token = await invited_token(client, db, admin_headers, full_name="Ngozi Nurse")
 
     # Act
-    response = await client.post(ACCEPT, json={"token": token, "password": "nurse-password"})
+    response = await client.post(ACCEPT, json={"token": token, "password": "Nurse-passw0rd"})
 
     # Assert
     assert response.status_code == 200
@@ -174,7 +174,7 @@ async def test_be_api_05b_accept_creates_user_and_logs_them_in(client, db, admin
     me = await client.get("/api/v1/me", headers={"Authorization": f"Bearer {body['access_token']}"})
     assert me.status_code == 200
     login = await client.post("/api/v1/auth/login",
-                              json={"email": "nurse@example.com", "password": "nurse-password"})
+                              json={"email": "nurse@example.com", "password": "Nurse-passw0rd"})
     assert login.status_code == 200
     inv = await get_invitation(db, inv_id)
     assert inv.accepted_at is not None and str(inv.accepted_user_id) == body["user"]["id"]
@@ -185,7 +185,7 @@ async def test_be_api_05b_full_name_given_on_accept_wins(client, db, admin_heade
     _, token = await invited_token(client, db, admin_headers, full_name="Typo Nmae")
 
     # Act
-    body = (await client.post(ACCEPT, json={"token": token, "password": "nurse-password",
+    body = (await client.post(ACCEPT, json={"token": token, "password": "Nurse-passw0rd",
                                             "full_name": "Ngozi Nurse"})).json()
 
     # Assert
@@ -197,7 +197,7 @@ async def test_be_api_05b_full_name_required_when_invite_has_none(client, db, ad
     _, token = await invited_token(client, db, admin_headers)
 
     # Act
-    response = await client.post(ACCEPT, json={"token": token, "password": "nurse-password"})
+    response = await client.post(ACCEPT, json={"token": token, "password": "Nurse-passw0rd"})
 
     # Assert
     assert response.status_code == 422
@@ -207,10 +207,10 @@ async def test_be_api_05b_full_name_required_when_invite_has_none(client, db, ad
 async def test_be_api_05b_link_is_single_use(client, db, admin_headers):
     # Arrange
     _, token = await invited_token(client, db, admin_headers, full_name="N")
-    await client.post(ACCEPT, json={"token": token, "password": "nurse-password"})
+    await client.post(ACCEPT, json={"token": token, "password": "Nurse-passw0rd"})
 
     # Act
-    again = await client.post(ACCEPT, json={"token": token, "password": "other-password"})
+    again = await client.post(ACCEPT, json={"token": token, "password": "Other-passw0rd"})
 
     # Assert
     assert again.status_code == 400
@@ -227,7 +227,7 @@ async def test_be_api_05b_expired_link_cannot_be_accepted(client, db, admin_head
     await db.flush()
 
     # Act
-    response = await client.post(ACCEPT, json={"token": token, "password": "nurse-password"})
+    response = await client.post(ACCEPT, json={"token": token, "password": "Nurse-passw0rd"})
 
     # Assert
     assert response.json()["error"]["code"] == "INVITE_EXPIRED"
@@ -249,7 +249,7 @@ async def test_be_api_05b_accept_cancels_unsent_email(client, db, admin_headers)
     inv_id, token = await invited_token(client, db, admin_headers, full_name="N")
 
     # Act
-    await client.post(ACCEPT, json={"token": token, "password": "nurse-password"})
+    await client.post(ACCEPT, json={"token": token, "password": "Nurse-passw0rd"})
 
     # Assert
     mail = await db.scalar(select(EmailOutbox).where(EmailOutbox.invitation_id == inv_id))
@@ -264,7 +264,7 @@ async def test_be_api_05b_email_registered_meanwhile_is_rejected(client, db, adm
     await make_user(db, other_facility, "admin", email="nurse@example.com")
 
     # Act
-    response = await client.post(ACCEPT, json={"token": token, "password": "nurse-password"})
+    response = await client.post(ACCEPT, json={"token": token, "password": "Nurse-passw0rd"})
 
     # Assert
     assert response.status_code == 409
@@ -294,7 +294,7 @@ async def test_be_api_05c_status_reflects_accept_expiry_and_revocation(client, d
     # Arrange
     accepted_id, token = await invited_token(client, db, admin_headers, email="a@example.com",
                                              full_name="A")
-    await client.post(ACCEPT, json={"token": token, "password": "a-password"})
+    await client.post(ACCEPT, json={"token": token, "password": "A-passw0rd"})
     expired_id, _ = await invited_token(client, db, admin_headers, email="e@example.com")
     (await db.get(Invitation, expired_id)).expires_at = datetime.now(UTC) - timedelta(seconds=1)
     await db.flush()
@@ -353,7 +353,7 @@ async def test_be_api_05_invited_person_cannot_log_in_before_accepting(client, d
 async def test_be_api_05_accepted_user_counts_for_permissions(client, db, admin_headers):
     # Arrange
     _, token = await invited_token(client, db, admin_headers, role="viewer", full_name="V")
-    body = (await client.post(ACCEPT, json={"token": token, "password": "viewer-pass"})).json()
+    body = (await client.post(ACCEPT, json={"token": token, "password": "Viewer-pass1"})).json()
     headers = {"Authorization": f"Bearer {body['access_token']}"}
 
     # Act
