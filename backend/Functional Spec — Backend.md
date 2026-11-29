@@ -1,0 +1,214 @@
+# Functional Spec — Backend
+
+Nov 29, 2026 · @Kamadeen Baiyewu Olumuyiwa
+
+The backend is the source of truth: it stores every stock event, derives stock and cost, serves the API and sync endpoints, exposes the analytics views, and runs the AI jobs. Document 3 of 4; read the PRD first.
+
+## BE-0. Scope and conventions
+
+**Covers PRD features:** F1, F2, F3, F4 (server side), F5 (analytics views), F6, F7.
+
+**Conventions (apply everywhere):**
+
+| Rule | Detail |
+| --- | --- |
+| IDs | Every record has a UUID. Stock events use a client-generated UUID so retries never duplicate |
+| Money | Integer kobo (₦1 = 100 kobo). Never floats |
+| Quantities | Integers in the item's base unit (e.g. pieces, vials). No fractional stock |
+| Time | Stored in UTC; API returns ISO 8601 with offset. Reporting periods use Africa/Lagos dates |
+| Tenancy | Every row carries facility\_id. Every query is filtered by the caller's facility |
+| API style | JSON over HTTPS, versioned under /api/v1. snake\_case field names |
+| Errors | One shape for all errors: { "error": { "code": "STRING\_CODE", "message": "human text", "details": {} } } |
+| Pagination | Cursor-based: ?limit=50&cursor=\<opaque>; response has next\_cursor or null |
+| Immutability | Stock events are never updated or deleted. Corrections are new Reversal events |
+| Deletion of catalogue rows | Soft delete only (is\_active = false) |
+
+**Requirement IDs:** BE-DM (data model), BE-RULE (business rules), BE-AUTH, BE-API, BE-SYNC, BE-IMP (import), BE-VIEW (analytics views), BE-AI, BE-SEED, BE-AC (acceptance criteria).
+
+## BE-DM. Data model
+
+All tables have id (UUID), created\_at and updated\_at unless stated. Required fields are marked \*.
+
+| ID | Entity | Fields |
+| --- | --- | --- |
+| BE-DM-01 | facility | name\*, state, lga, timezone\* (default Africa/Lagos), currency\* (default NGN), system\_code (optional link to an official dataset region, e.g. NGA-R01, used to join app data with the official data in the dashboard) |
+| BE-DM-02 | department | facility\_id\*, name\*, is\_active\* |
+| BE-DM-03 | user | facility\_id\*, full\_name\*, email\* (unique), password\_hash\*, role\* (admin, logger, viewer), is\_active\* |
+| BE-DM-04 | item | facility\_id\*, name\*, category\* (drug, consumable, reagent, equipment, other), base\_unit\* (e.g. vial), pack\_size (units per pack), reorder\_level, lead\_time\_days\* (default 7), shelf\_life\_days, waste\_weight\_grams (per unit, for M6), is\_active\*, version\* (integer, for sync) |
+| BE-DM-05 | supplier | facility\_id\*, name\*, phone, is\_active\* |
+| BE-DM-06 | batch | facility\_id\*, item\_id\*, batch\_number\*, expiry\_date (required when item.category = drug), unit\_cost\_kobo\*, supplier\_id, received\_at\*. Unique on (facility\_id, item\_id, batch\_number) |
+| BE-DM-07 | stock\_event | id\* (client UUID), facility\_id\*, type\* (STOCK\_IN, USAGE, WASTE, COUNT\_ADJUST, TRANSFER, REVERSAL), item\_id\*, batch\_id, quantity\* (positive integer; direction comes from type), department\_id, to\_department\_id (TRANSFER only), waste\_reason (WASTE only: EXPIRED, DAMAGED, SPOILED, LOST, OVERSTOCK\_DISPOSAL), reverses\_event\_id (REVERSAL only), delta\_sign (COUNT\_ADJUST only: +1 or −1), group\_id (shared by events split across batches), note, occurred\_at\* (device time), recorded\_at\* (server time), user\_id\*, source\* (MANUAL, IMPORT), client\_device\_id, status\* (ACCEPTED, REJECTED), reject\_reason |
+| BE-DM-08 | import\_job | facility\_id\*, file\_name\*, column\_mapping\* (JSON), status\* (PENDING, PREVIEWED, COMPLETED, FAILED), rows\_total, rows\_imported, rows\_rejected, errors (JSON list) |
+| BE-DM-09 | forecast | facility\_id\*, item\_id\*, week\_start\*, forecast\_qty\*, method\* (MOVING\_AVG, EXP\_SMOOTHING), generated\_at\* |
+| BE-DM-10 | recommendation | facility\_id\*, type\* (REORDER, EXPIRY\_RISK, WASTE\_ANOMALY, OVERSTOCK), item\_id, department\_id, title\*, explanation\*, evidence\* (JSON of computed numbers), estimated\_saving\_kobo, status\* (OPEN, DONE, DISMISSED), generated\_at\* |
+| BE-DM-11 | alert | facility\_id\*, type\* (LOW\_STOCK, NEAR\_EXPIRY, WASTE\_SPIKE), item\_id, message\*, is\_read\*, created\_at\* (Post-MVP) |
+| BE-DM-12 | sync\_cursor | Server-side monotonically increasing sequence number attached to every changed row (catalogue rows and events), used by pull sync |
+
+**Not stored:** on-hand stock. It is always derived from stock\_event (BE-RULE-01).
+
+## BE-RULE. Business rules
+
+| ID | Rule |
+| --- | --- |
+| BE-RULE-01 | On-hand per batch = sum of STOCK\_IN + positive COUNT\_ADJUST − USAGE − WASTE − negative COUNT\_ADJUST, over ACCEPTED events, with REVERSALs cancelling the event they reverse. On-hand per item = sum over its batches. TRANSFER moves stock between departments and does not change facility on-hand |
+| BE-RULE-02 | COUNT\_ADJUST carries the counted quantity; the server converts it to a signed difference from current on-hand and stores the difference in quantity plus a sign field (delta\_sign: +1 or −1) |
+| BE-RULE-03 | Batch auto-pick: if USAGE or WASTE omits batch\_id, assign the batch with the earliest expiry that has stock (First-Expired-First-Out). Items without expiry use the earliest received\_at (FIFO). If one batch is not enough, split into several events, one per batch, sharing a group\_id |
+| BE-RULE-04 | Cost: every outgoing event is valued at its batch's unit\_cost\_kobo. Waste value = quantity × unit\_cost\_kobo. Spend = STOCK\_IN quantity × unit\_cost\_kobo |
+| BE-RULE-05 | Validation — reject (status REJECTED, keep the row, return reason) when: quantity ≤ 0; outgoing quantity > on-hand for that batch (code INSUFFICIENT\_STOCK); STOCK\_IN for a drug without expiry\_date (EXPIRY\_REQUIRED); WASTE without waste\_reason (REASON\_REQUIRED); item or department inactive or from another facility (INVALID\_REFERENCE); expiry\_date in the past on STOCK\_IN (EXPIRED\_ON\_ARRIVAL, warning only, still accepted) |
+| BE-RULE-06 | Idempotency: an event whose id already exists returns the stored result and creates nothing new |
+| BE-RULE-07 | Ordering: events are applied in occurred\_at order. A late-synced event that makes a later event invalid does not reject the later one; instead the server flags a STOCK\_CONFLICT on the item for admin review |
+| BE-RULE-08 | Reversal: only the user who logged the event or an admin can reverse it, within 30 days. A reversed event cannot be reversed again. Reversal requires a note |
+| BE-RULE-09 | Expired stock: a batch past its expiry\_date with on-hand > 0 is "expired on shelf". It counts toward expiry risk until a WASTE event with reason EXPIRED is logged |
+| BE-RULE-10 | Stockout event (for M4): a USAGE attempt rejected with INSUFFICIENT\_STOCK, or an item's on-hand reaching 0, counts as one stockout event per item per day |
+
+## BE-AUTH. Authentication and permissions
+
+| ID | Rule |
+| --- | --- |
+| BE-AUTH-01 | Email + password login returns a short-lived access token (15 min) and a long-lived refresh token (30 days). Passwords are hashed with a slow, salted algorithm |
+| BE-AUTH-02 | Refresh tokens let an offline device keep its session; the client refreshes on reconnect before pushing events |
+| BE-AUTH-03 | The first user to register creates the facility and becomes admin. Admins invite others by email with a role |
+| BE-AUTH-04 | Events logged offline keep the user\_id of whoever was signed in when they were logged, even if the token expired before sync |
+
+**Permission matrix:**
+
+| Action | Admin | Logger | Viewer |
+| --- | --- | --- | --- |
+| Manage facility, departments, users | Yes | No | No |
+| Manage items and suppliers | Yes | No | No |
+| Log stock events | Yes | Yes | No |
+| Reverse own events | Yes | Yes | No |
+| Reverse anyone's events | Yes | No | No |
+| View stock, history, analytics, recommendations | Yes | Yes | Yes |
+| Update recommendation status | Yes | No | No |
+| Run import, trigger AI re-run | Yes | No | No |
+
+## BE-API. API contract
+
+All paths are under /api/v1. All endpoints except auth require a bearer access token. List endpoints are paginated (BE-0).
+
+### Auth and setup
+
+| ID | Method and path | Request | Response | Roles |
+| --- | --- | --- | --- | --- |
+| BE-API-01 | POST /auth/register | facility\_name, full\_name, email, password | user, facility, access\_token, refresh\_token | Public |
+| BE-API-02 | POST /auth/login | email, password | user, access\_token, refresh\_token | Public |
+| BE-API-03 | POST /auth/refresh | refresh\_token | access\_token | Public |
+| BE-API-04 | GET /me | — | user with role and facility | All |
+| BE-API-05 | POST /users/invite | email, full\_name, role | user (pending) | Admin |
+| BE-API-06 | GET, POST /departments; PATCH /departments/{id} | name, is\_active | department | GET all; write Admin |
+| BE-API-07 | GET, POST /items; PATCH /items/{id} | item fields (BE-DM-04); GET supports ?search=&category= | item | GET all; write Admin |
+| BE-API-08 | GET, POST /suppliers; PATCH /suppliers/{id} | name, phone | supplier | GET all; write Admin |
+
+### Stock and events
+
+| ID | Method and path | Request | Response | Roles |
+| --- | --- | --- | --- | --- |
+| BE-API-10 | POST /events | One event (BE-DM-07 fields). STOCK\_IN also takes batch\_number, expiry\_date, unit\_cost\_kobo, supplier\_id and creates or reuses the batch | The stored event(s) with status, reject\_reason, waste\_value\_kobo | Admin, Logger |
+| BE-API-11 | POST /events/bulk | { events: \[ … up to 200 \] } | { results: \[ { id, status, reject\_reason } \] } in the same order | Admin, Logger |
+| BE-API-12 | GET /events | Filters: item\_id, department\_id, type, from, to, user\_id, status | Paginated events | All |
+| BE-API-13 | POST /events/{id}/reverse | note | The REVERSAL event | Per BE-RULE-08 |
+| BE-API-14 | GET /stock | Filters: item\_id, category, department\_id, below\_reorder (bool) | Per item: on\_hand, reorder\_level, earliest\_expiry, value\_kobo | All |
+| BE-API-15 | GET /stock/{item\_id}/batches | — | Per batch: batch\_number, expiry\_date, on\_hand, unit\_cost\_kobo | All |
+
+### Analytics, AI and import
+
+| ID | Method and path | Request | Response | Roles |
+| --- | --- | --- | --- | --- |
+| BE-API-20 | GET /analytics/summary | from, to | M1 waste\_value\_kobo, M2 waste\_rate, M3 expiry\_loss\_kobo, M4 stockout\_events, total\_spend\_kobo, items\_near\_expiry, items\_below\_reorder | All |
+| BE-API-21 | GET /analytics/waste | from, to, group\_by (item, category, department, reason, month) | Rows of { key, label, quantity, value\_kobo } | All |
+| BE-API-22 | GET /analytics/trend | from, to, interval (week, month) | Rows of { period, spend\_kobo, waste\_value\_kobo } | All |
+| BE-API-23 | GET /analytics/expiry-risk | days (30, 60, 90) | Per batch: item, expiry\_date, on\_hand, projected\_use\_before\_expiry, at\_risk\_qty, at\_risk\_value\_kobo | All |
+| BE-API-24 | GET /forecasts | item\_id | Weekly forecast rows + last 12 weeks of actual usage | All |
+| BE-API-25 | GET /recommendations | status | Recommendation list (BE-DM-10) | All |
+| BE-API-26 | PATCH /recommendations/{id} | status (DONE, DISMISSED) | recommendation | Admin |
+| BE-API-27 | POST /ai/run | — | { job\_id, status } (runs BE-AI jobs now) | Admin |
+| BE-API-28 | POST /imports | multipart file (CSV or spreadsheet) | import\_job with detected columns and first 20 rows | Admin |
+| BE-API-29 | POST /imports/{id}/preview | column\_mapping | Validation result per row (first 50) and totals | Admin |
+| BE-API-30 | POST /imports/{id}/commit | — | import\_job with rows\_imported, rows\_rejected, errors | Admin |
+| BE-API-31 | GET /config/dashboard | — | { embed\_url } for the analyst dashboard | All |
+
+**Error codes:** VALIDATION\_ERROR, UNAUTHORISED, FORBIDDEN, NOT\_FOUND, INSUFFICIENT\_STOCK, EXPIRY\_REQUIRED, REASON\_REQUIRED, INVALID\_REFERENCE, ALREADY\_REVERSED, REVERSAL\_WINDOW\_CLOSED, IMPORT\_MAPPING\_INVALID.
+
+## BE-SYNC. Sync protocol
+
+Clients push events they logged offline, then pull everything that changed since their last cursor. Events are append-only, so merging never overwrites anything.
+
+| ID | Endpoint or rule | Detail |
+| --- | --- | --- |
+| BE-SYNC-01 | POST /sync/push | Body: { device\_id, events: \[ … up to 200 \] }. Applies BE-RULE-05/06/07 to each event in occurred\_at order. Returns { results: \[ { id, status, reject\_reason } \], server\_cursor } |
+| BE-SYNC-02 | GET /sync/pull?since=\<cursor> | Returns everything changed after the cursor: items, departments, suppliers, batches, stock\_events (last 90 days only on first pull), current stock snapshot per item, open recommendations, and the new cursor. Max 1,000 rows per page with next\_cursor |
+| BE-SYNC-03 | Order of operations | Client always pushes before it pulls, so its own events come back with server status |
+| BE-SYNC-04 | Catalogue conflicts | Items, departments and suppliers carry version. A write with an older version is rejected with STALE\_VERSION and the current record; the client keeps the server copy (last write wins on the server) |
+| BE-SYNC-05 | Event conflicts | Never merged or overwritten. Rejected events come back with status REJECTED and a reason for the client to show |
+| BE-SYNC-06 | Clock skew | If occurred\_at is more than 5 minutes in the future of server time, the server replaces it with recorded\_at and sets a clock\_skew flag |
+| BE-SYNC-07 | Batch size | Each event in a push is committed on its own; one failed event never blocks the rest |
+
+## BE-IMP. Import pipeline (MVP: file upload only)
+
+| ID | Step | Detail |
+| --- | --- | --- |
+| BE-IMP-01 | Upload | Accept CSV or spreadsheet up to 5 MB. Detect header row and columns; return the first 20 rows |
+| BE-IMP-02 | Mapping | Target fields: item\_name\*, category, base\_unit, event\_type\* (or a fixed type for the whole file), quantity\*, batch\_number, expiry\_date, unit\_cost (NGN, converted to kobo), department\_name, supplier\_name, waste\_reason, occurred\_at\*. Fields marked \* must be mapped |
+| BE-IMP-03 | Matching | Items are matched by case-insensitive name within the facility; unknown items are created with category other. Departments and suppliers are matched the same way and created if missing |
+| BE-IMP-04 | Validation | Each row goes through BE-RULE-05. Dates accept YYYY-MM-DD and DD/MM/YYYY. Invalid rows are collected with row number and reason |
+| BE-IMP-05 | Commit | Valid rows become stock events with source = IMPORT, applied in occurred\_at order. The job records totals and errors |
+| BE-IMP-06 | Safety | Re-uploading the same file must not double-import: each row gets a deterministic UUID from (import file hash, row number) |
+
+## BE-VIEW. Analytics views (shared with the data analyst)
+
+Read-only database views that both the API (BE-API-20–23) and the analyst's dashboard read, so numbers always match. Formulas must follow the Data Analysis spec (DA-MET). The analyst gets a read-only database user that can see these views only.
+
+| ID | View | One row per | Columns |
+| --- | --- | --- | --- |
+| BE-VIEW-01 | vw\_event\_valued | accepted stock event | event fields + item name, category, department name, batch expiry, unit\_cost\_kobo, value\_kobo, signed\_qty, lagos\_date |
+| BE-VIEW-02 | vw\_stock\_on\_hand | batch | item, batch, expiry\_date, on\_hand, value\_kobo, days\_to\_expiry |
+| BE-VIEW-03 | vw\_spend\_monthly | item × department × month | spend\_kobo, usage\_qty, waste\_qty, waste\_value\_kobo |
+| BE-VIEW-04 | vw\_waste\_detail | WASTE event | item, category, department, reason, quantity, value\_kobo, weight\_grams, lagos\_date |
+| BE-VIEW-05 | vw\_usage\_weekly | item × week | usage\_qty (input to forecasting) |
+| BE-VIEW-06 | vw\_expiry\_risk | batch with on\_hand > 0 | projected\_use\_before\_expiry, at\_risk\_qty, at\_risk\_value\_kobo |
+| BE-VIEW-07 | vw\_stockouts | item × day | stockout flag per BE-RULE-10 |
+| BE-VIEW-08 | vw\_recommendations | recommendation | all fields + item name, department name |
+
+| ID | View | One row per | Columns |
+| --- | --- | --- | --- |
+| BE-VIEW-09 | vw\_facility\_quarterly | item category × department × calendar quarter | system\_code, year\_quarter (format "2020 Q2", matching the official date table), usage\_qty, waste\_qty, waste\_value, spend, stockout\_days. Lets the dashboard join app data to the official health\_performance rows on system\_code + year\_quarter |
+
+The official dataset itself is loaded by the analyst straight into the dashboard tool; the backend does not store it in MVP.
+
+## BE-AI. AI jobs
+
+One job runs nightly at 02:00 Africa/Lagos and on demand (BE-API-27). Steps run in this order and write to forecast and recommendation. All numbers are computed here; the language model only writes title and explanation from the evidence JSON.
+
+| ID | Step | Logic |
+| --- | --- | --- |
+| BE-AI-01 | Forecast | Per active item, from vw\_usage\_weekly. Fewer than 8 weeks of history: 4-week moving average. 8 weeks or more: the exponential smoothing configuration the analyst selected in the notebook (DA-MOD). Forecast the next 8 weeks. Store method used |
+| BE-AI-02 | Reorder | safety\_stock = 1.65 × std dev of weekly usage × √(lead\_time\_days / 7). reorder\_point = forecast weekly usage × lead\_time\_days / 7 + safety\_stock. If on\_hand ≤ reorder\_point, recommend order qty = forecast for (lead time + 4 weeks) + safety\_stock − on\_hand, rounded up to pack\_size. Type REORDER |
+| BE-AI-03 | Expiry risk | For each batch: projected\_use\_before\_expiry = forecast weekly usage × weeks until expiry, consuming batches in FEFO order. at\_risk\_qty = max(0, on\_hand − projected use). If at\_risk\_value\_kobo ≥ ₦10,000, recommend transfer, stop reordering or use first. Type EXPIRY\_RISK; estimated\_saving = at\_risk\_value\_kobo |
+| BE-AI-04 | Overstock | If on\_hand > 12 weeks of forecast usage, recommend pausing orders. Type OVERSTOCK; estimated\_saving = value of the excess above 8 weeks |
+| BE-AI-05 | Waste anomaly | Per item × department, weekly waste\_value. z = (this week − mean of previous 8 weeks) / std dev. If z ≥ 2 and value ≥ ₦5,000, recommend investigation. Type WASTE\_ANOMALY; estimated\_saving = this week − mean |
+| BE-AI-06 | Explanation | For each new recommendation, send the evidence JSON to the language model with a fixed prompt: write a title under 80 characters and an explanation under 300 characters, use only numbers given, no medical advice. If the model call fails, use a template string. Never block the job on the model |
+| BE-AI-07 | De-duplication | Do not create a new OPEN recommendation if an OPEN one of the same type exists for the same item and department; update its evidence instead |
+
+## BE-SEED. Seed data
+
+| ID | Requirement |
+| --- | --- |
+| BE-SEED-01 | A command creates one demo facility ("Demo General Hospital, Lagos", system\_code NGA-R01 unless the analyst picks another Nigerian region), 5 departments (Emergency, Pharmacy, Theatre, Maternity, Male Ward), 3 users (one per role) and 40–60 items across all categories |
+| BE-SEED-02 | It generates stock events from 2018-01-01 to 2024-12-31 (matching the official dataset) using the Data Analysis spec parameters (DA-SYN): prices, base volumes, the quarterly demand drivers from the official regional data, pandemic-phase lead times and ordering behaviour, and waste patterns. Generation must run in minutes; if it does not, reduce the catalogue before the timespan |
+| BE-SEED-03 | Events go through the same validation as real events (BE-RULE-05), so seeded data is internally consistent |
+| BE-SEED-04 | The generator is deterministic from a seed value, so every teammate gets identical data |
+| BE-SEED-05 | It plants the three DA-SYN-10 stories for the demo: Acute Pandemic stockouts of respiratory items, a Recovery-phase expiry pile-up from panic-buying, and a theatre surge as the elective backlog clears |
+
+## BE-AC. Acceptance criteria
+
+| ID | Criterion |
+| --- | --- |
+| BE-AC-01 | Posting the same event twice creates exactly one event |
+| BE-AC-02 | USAGE above on-hand returns INSUFFICIENT\_STOCK and is stored as REJECTED |
+| BE-AC-03 | Waste value equals quantity × the batch's unit cost for every waste event in vw\_waste\_detail |
+| BE-AC-04 | A push of 200 offline events with 3 invalid ones accepts 197 and returns 3 reasons |
+| BE-AC-05 | /analytics/summary totals equal the same totals computed directly from the views |
+| BE-AC-06 | After seeding and one AI run, at least 5 OPEN recommendations exist, including one of each of EXPIRY\_RISK, REORDER and WASTE\_ANOMALY |
+| BE-AC-07 | A Viewer calling any write endpoint receives FORBIDDEN |
+| BE-AC-08 | Importing the same file twice imports its rows once |
