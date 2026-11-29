@@ -75,10 +75,40 @@ class AccessTokenOut(ORMModel):
 
 class InviteIn(_EmailNormalised):
     email: EmailStr
-    full_name: str = Field(min_length=1, max_length=200)
     role: Role
+    full_name: str | None = Field(None, min_length=1, max_length=200)
 
 
-class InviteOut(ORMModel):
-    user: UserOut
-    temporary_password: str
+class InvitePreviewOut(ORMModel):
+    email: str
+    role: Role
+    full_name: str | None
+    facility_name: str
+    expires_at: UTCDateTime
+
+
+class AcceptInviteIn(StrictModel):
+    token: str = Field(min_length=1, max_length=200)
+    password: str = Field(min_length=8, max_length=128)
+    full_name: str | None = Field(None, min_length=1, max_length=200)
+
+
+class DeliveryOut(ORMModel):
+    status: str
+    attempts: int
+    last_error: str | None
+    next_attempt_at: UTCDateTime | None
+    sent_at: UTCDateTime | None
+
+
+class InviteStatusOut(ORMModel):
+    id: uuid.UUID
+    email: str
+    role: Role
+    full_name: str | None
+    status: Literal["PENDING", "ACCEPTED", "EXPIRED", "REVOKED"]
+    expires_at: UTCDateTime
+    created_at: UTCDateTime
+    accepted_at: UTCDateTime | None
+    invited_by: uuid.UUID
+    delivery: DeliveryOut | None

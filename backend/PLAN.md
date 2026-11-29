@@ -11,7 +11,8 @@ _Last updated: 2026-11-29_
 |---|---|---|---|
 | 0 | Scaffold, error shape, test harness, Render deploy files | BE-0 | ✅ Done ([PR #1](https://github.com/crackedkdeen001/vastum/pull/1)) |
 | 1 | Data model (core), auth, catalogue | BE-DM-01…05, 12 · BE-AUTH-01…03 · BE-API-01…08 · BE-SYNC-04 | ✅ Done ([PR #1](https://github.com/crackedkdeen001/vastum/pull/1)) |
-| 2 | Ledger: batches, stock events, rules, stock API | BE-DM-06/07 · BE-RULE-01…06, 08 · BE-API-10…15 · BE-VIEW-02 | ✅ Done (branch `backend/phase-2`, not yet merged) |
+| 2 | Ledger: batches, stock events, rules, stock API | BE-DM-06/07 · BE-RULE-01…06, 08 · BE-API-10…15 · BE-VIEW-02 | ✅ Done (committed on `backend/phase-2`, not pushed) |
+| 2b | Invites by email (Resend) with outbox, retries and backoff | BE-API-05, 05a–c · BE-DM-15/16 · BE-MAIL-01…08 | ✅ Done (branch `backend/phase-2b`, not committed) |
 | 3 | Offline sync: push, pull, late events, clock skew | BE-SYNC-01…07 · BE-RULE-07 · BE-AUTH-04 | ⬜ To do |
 | 4 | Analytics views and API, analyst read-only role | BE-VIEW-01…09 · BE-API-20…23, 31 · BE-RULE-09, 10 | ⬜ To do |
 | 5 | Seed generator (placeholder DA-SYN params) | BE-SEED-01…05 | ⬜ To do |
@@ -20,7 +21,7 @@ _Last updated: 2026-11-29_
 | 8 | Direct database link (PostgreSQL / MySQL) | BE-DM-11, 13, 14 · BE-IMP-07…13 · BE-API-32…36 | ⬜ To do |
 | 9 | Acceptance pass | BE-AC-01…11 | ⬜ To do |
 
-**Tests:** 205 passing (Phases 0–2).
+**Tests:** 262 passing (Phases 0–2b). See [Test layout](#test-layout).
 
 ---
 
@@ -33,7 +34,7 @@ _Last updated: 2026-11-29_
 | Hosting | Backend and database on **Render, free tier**, via the `render.yaml` Blueprint. Frontend on **Vercel**, with CORS wiring to be finished later |
 | LLM | **Gemini free tier** writes recommendation titles and explanations only, with a template fallback (BE-AI-06) |
 | Seed data | Placeholder DA-SYN parameter files until the analyst delivers `item_parameters.csv` / `region_drivers.csv`, which then replace them with no code change |
-| Invite flow | `POST /users/invite` returns a one-time `temporary_password` (no email in MVP). Recorded in BE-API-05 |
+| Invite flow | Invite by email through **Resend**. `POST /users/invite` returns an empty 200 with a `Location` header. The link opens `{FRONTEND_URL}/invite/accept?token=…`. Pending invites live in an `invitation` table, and the user row is created on accept. Emails go through a transactional outbox with retries and backoff (BE-MAIL). This replaces the earlier temporary-password flow |
 | Count adjustments | Item-level counts allowed without `batch_id`: a shortfall comes off batches in FEFO order (split with a shared `group_id`), a surplus goes to the newest batch, and each one is written to the application log. Zero-difference counts are stored with quantity 0. Recorded in BE-RULE-02 / BE-DM-07 |
 | DB link in MVP | Direct read-only PostgreSQL/MySQL link is MVP (PRD F7 updated) |
 | Alerts | The `alert` table is MVP for `CONNECTION_FAILING` (BE-IMP-12) and `STOCK_CONFLICT` (BE-RULE-07), with a `connection_id` field. The other alert types and the alerts screen stay Post-MVP. Recorded in BE-DM-11 |
@@ -47,6 +48,21 @@ _Last updated: 2026-11-29_
 3. **Test names carry spec IDs**, e.g. `test_be_sync_04_patch_with_stale_version_returns_current_record`.
 4. **Every bug** gets a regression test first (`test_regression_*`), then the fix, then a full re-run.
 5. **A phase is done** only when the full suite is green, lint (`ruff`) is clean, and a live smoke test passes.
+
+## Test layout
+
+Tests are grouped by category. Run one group with `uv run pytest tests/<group>`.
+
+| Folder | What it covers | Tests |
+|---|---|---|
+| `tests/core/` | App plumbing and BE-0 conventions: config (Render URL normalisation, secrets), CORS, error shape, health, pagination, log redaction and app logging | 25 |
+| `tests/auth/` | Register, login, refresh, `/me`, token rules (BE-AUTH, BE-API-01…04), and invites: invite, preview, accept, status (BE-API-05/05a–c) | 43 |
+| `tests/catalogue/` | Departments, items, suppliers: CRUD, soft delete, versions / `STALE_VERSION`, tenancy, permissions (BE-API-06…08) | 54 |
+| `tests/ledger/` | Stock events and rules: stock in, usage/waste, count adjust, transfer, reversal, idempotency, the events and stock APIs, immutability, Phase 2 regressions (BE-RULE, BE-API-10…15) | 106 |
+| `tests/mail/` | Outgoing email: outbox worker, Resend client against a mocked API, backoff schedule (BE-MAIL) | 34 |
+| `tests/support/` | Shared helpers, not tests: `factories.py`, `ledger_helpers.py`, `invite_helpers.py`, `email_fakes.py` | — |
+
+New tests go in the folder for their category. Regression tests are named `test_regression_*` and sit next to the feature they guard.
 
 ## Cross-cutting design
 
@@ -170,6 +186,61 @@ Deploying to Render is covered in [`README.md`](./README.md#deploy-on-render).
 - 20 concurrent usages against 10 in stock gave exactly 10 accepted and 10 rejected, and on-hand ended at 0.
 - Migration 0002 downgrades and upgrades cleanly.
 
+## Phase 2b: Invites by email ✅
+
+**Flow:**
+1. An admin calls `POST /users/invite` with `{email, role, full_name?}`.
+2. In **one transaction**, the backend stores an `invitation` holding only the SHA-256 hash of a random token, plus an `email_outbox` row holding the token encrypted.
+3. It returns an **empty 200** with a `Location` header pointing at `/api/v1/users/invites/{id}`.
+4. A background task makes the first delivery attempt through Resend. A worker runs every 30 s (and on startup) to retry and recover.
+5. The invitee opens `{FRONTEND_URL}/invite/accept?token=…`. The page calls `GET /auth/invites/{token}` to show the facility and role, then `POST /auth/accept-invite` with a password. That creates the user and logs them in.
+
+**Built:**
+- Migration `0003_invites`:
+  - The `invitation` table, with at most one pending invite per email.
+  - The `email_outbox` table. A database CHECK forces the payload to be wiped once a row is SENT, FAILED or CANCELLED.
+  - An index that finds rows due for sending quickly.
+- `app/services/invites.py`:
+  - Creating an invite. Inviting an existing user gives 409. Re-inviting revokes the old link and cancels its email. A pending invite at another facility gives 409, unless it has expired.
+  - Token lookup: `INVITE_INVALID` or `INVITE_EXPIRED`.
+  - Accepting: single use, the full name is required if the invite has none, and the email can't already be taken.
+- `app/services/email/`:
+  - `sender.py`: `ResendSender`, async `httpx`, `Idempotency-Key` = outbox row id. 5xx, 409, 429 and network errors are retried, honouring `Retry-After`. 400, 401, 403, 404 and 422 are fatal. The API key is scrubbed from errors.
+  - `backoff.py`: 30 s × 2ⁿ, half fixed and half random, capped at 1 h, at most 10 attempts.
+  - `outbox.py`: claims due rows with `FOR UPDATE SKIP LOCKED`, recovers rows stuck in SENDING after 5 min, cancels email for invites that were accepted, revoked or expired, and wipes secrets.
+  - `templates.py`: HTML and text email.
+  - `dispatch.py`: the sender, the post-request kick, and the worker.
+- Endpoints:
+  - `POST /users/invite`
+  - `GET /auth/invites/{token}`
+  - `POST /auth/accept-invite`
+  - `GET /users/invites/{id}`: invite status plus delivery status, never the token.
+- `app/core/crypto.py`: Fernet encryption at rest, using `APP_ENCRYPTION_KEY`, or a key derived from `JWT_SECRET` in development.
+- `app/core/logging.py`: invite tokens are redacted from uvicorn access logs, and `app.*` INFO logs go to stderr.
+- APScheduler in the app lifespan, switched on and off by `ENABLE_SCHEDULER`.
+- New settings: `RESEND_API_KEY`, `RESEND_BASE_URL`, `EMAIL_FROM`, `FRONTEND_URL`, `INVITE_TTL_HOURS`, `APP_ENCRYPTION_KEY`. All are added to `render.yaml`.
+- The temporary-password invite was removed, including `generate_temporary_password`.
+
+**Spec:**
+- BE-API-05 rewritten, and BE-API-05a/b/c added.
+- BE-DM-15 (`invitation`) and BE-DM-16 (`email_outbox`).
+- New BE-MAIL-01…08 section.
+- Error codes `INVITE_INVALID` and `INVITE_EXPIRED`.
+
+**Regressions fixed (found live):**
+- A second app instance without `RESEND_API_KEY` kept pushing due emails a minute into the future, starving the instance that could send them. Unconfigured workers now leave rows untouched (BE-MAIL-05 updated).
+- `app.*` INFO logs were dropped under uvicorn because no handler was attached. That included the item-level count entry BE-RULE-02 requires. Fixed.
+
+**Verified live:**
+- An invite returned an empty 200 with `Location`.
+- A stand-in Resend failed twice with 503. The invite was delivered on attempt 3, and all 3 calls carried **one** idempotency key.
+- Two concurrent workers on 8 queued emails claimed 4 each, with **0 duplicates**, and every payload was wiped.
+- `GET /auth/invites/<token>` was logged as `/auth/invites/[redacted]`.
+
+**Open:**
+- No Resend domain is verified yet. Until there is one, `onboarding@resend.dev` only delivers to the Resend account owner's address.
+- The frontend needs the `/invite/accept?token=…` page.
+
 ## Phase 3: Offline sync ⬜
 
 - **`POST /sync/push`** `{device_id, events ≤ 200}`. Events are sorted by `occurred_at` and each goes through `apply_event` in its own transaction (SYNC-07). Returns results in input order plus `server_cursor`. `/events/bulk` shares this code path.
@@ -273,4 +344,5 @@ Deploying to Render is covered in [`README.md`](./README.md#deploy-on-render).
 - **Postgres versions:** local is 18, while Render and Docker use 16. Run the suite against 16 before deploying.
 - **Blueprint not yet deployed:** the first Render deploy is still unverified. Secrets to set in the dashboard: `CORS_ORIGINS`, `GEMINI_API_KEY`, `DASHBOARD_EMBED_URL`, `ANALYST_DB_PASSWORD`, `CONNECTION_ENCRYPTION_KEY`.
 - **No CI yet:** tests run locally only. Optional: a GitHub Actions workflow with a Postgres service.
+- **Resend:** no verified sending domain yet, so invites only reach the Resend account owner until one is added. Invites queue safely if `RESEND_API_KEY` is missing.
 - **Inputs from the data analyst:** DA-MOD forecast settings (Phase 6), DA-SYN parameter files (Phase 5, placeholders until then), and the dashboard embed URL (Phase 4).

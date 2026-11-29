@@ -1,8 +1,8 @@
 """Regression tests for bugs found while building Phase 2."""
 from datetime import datetime, timedelta, timezone
 
-from tests.factories import make_supplier
-from tests.ledger_helpers import event, post_event, post_ok, stock_in
+from tests.support.factories import make_supplier
+from tests.support.ledger_helpers import event, post_event, post_ok, stock_in
 
 
 async def test_regression_timestamps_are_returned_in_utc_regardless_of_input_offset(
@@ -53,7 +53,7 @@ async def test_regression_catalogue_timestamps_are_utc(client, admin_headers):
 async def test_regression_split_replay_after_offset_input_is_identical(client, admin_headers,
                                                                       drug):
     # Arrange
-    from tests.ledger_helpers import lagos_today
+    from tests.support.ledger_helpers import lagos_today
     await stock_in(client, admin_headers, drug, 1, "A", expiry=lagos_today() + timedelta(days=5))
     await stock_in(client, admin_headers, drug, 5, "B", expiry=lagos_today() + timedelta(days=50))
     offset_time = datetime.now(timezone(timedelta(hours=-5))) - timedelta(minutes=1)

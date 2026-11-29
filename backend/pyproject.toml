@@ -12,6 +12,8 @@ dependencies = [
     "alembic>=1.14",
     "pyjwt>=2.15.1",
     "argon2-cffi>=25.1.0",
+    "cryptography>=50.0.2",
+    "apscheduler>=3.10,<4",
 ]
 
 [dependency-groups]

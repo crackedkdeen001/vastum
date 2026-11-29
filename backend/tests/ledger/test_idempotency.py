@@ -4,7 +4,7 @@ from datetime import timedelta
 from sqlalchemy import func, select
 
 from app.models.event import StockEvent
-from tests.ledger_helpers import event, item_on_hand, lagos_today, post_event, stock_in
+from tests.support.ledger_helpers import event, item_on_hand, lagos_today, post_event, stock_in
 
 
 async def _count_events(db) -> int:

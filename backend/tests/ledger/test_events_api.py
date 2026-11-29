@@ -7,7 +7,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError
 
 from app.models.event import StockEvent
-from tests.ledger_helpers import ago, event, item_on_hand, post_event, post_ok, stock_in
+from tests.support.ledger_helpers import ago, event, item_on_hand, post_event, post_ok, stock_in
 
 
 async def test_be_auth_viewer_cannot_log_events(client, viewer_headers, drug):

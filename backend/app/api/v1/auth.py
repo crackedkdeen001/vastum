@@ -1,5 +1,8 @@
 """BE-API-01..05."""
-from fastapi import APIRouter, Depends
+import uuid
+from datetime import UTC, datetime
+
+from fastapi import APIRouter, Depends, Response
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,18 +14,21 @@ from app.core.security import (
     create_access_token,
     create_refresh_token,
     decode_token,
-    generate_temporary_password,
     hash_password,
     hash_password_async,
     verify_password_async,
 )
 from app.models.facility import Facility
+from app.models.invite import Invitation
 from app.models.user import User
 from app.schemas.auth import (
+    AcceptInviteIn,
     AccessTokenOut,
+    DeliveryOut,
     FacilityOut,
     InviteIn,
-    InviteOut,
+    InvitePreviewOut,
+    InviteStatusOut,
     LoginIn,
     LoginOut,
     MeOut,
@@ -31,6 +37,8 @@ from app.schemas.auth import (
     RegisterOut,
     UserOut,
 )
+from app.services.email.dispatch import get_outbox_trigger
+from app.services.invites import accept_invite, create_invite, find_by_token, latest_delivery
 
 router = APIRouter()
 
@@ -96,13 +104,52 @@ async def me(user: User = AnyRole, db: AsyncSession = Depends(get_db)):
                  facility=FacilityOut.model_validate(facility))
 
 
-@router.post("/users/invite", status_code=201, response_model=InviteOut, tags=["users"])
-async def invite(body: InviteIn, admin: User = AdminOnly, db: AsyncSession = Depends(get_db)):
-    temporary_password = generate_temporary_password()
-    user = User(facility_id=admin.facility_id, full_name=body.full_name, email=body.email,
-                password_hash=await hash_password_async(temporary_password),
-                role=body.role)
-    await _add_user(db, user)
+@router.post("/users/invite", status_code=200, tags=["users"],
+             response_class=Response, responses={200: {"description": "Invite queued"}})
+async def invite(body: InviteIn, admin: User = AdminOnly, db: AsyncSession = Depends(get_db),
+                 trigger=Depends(get_outbox_trigger)):
+    """BE-API-05: empty 200; the email is sent in the background (BE-MAIL)."""
+    invitation, outbox = await create_invite(db, admin, email=body.email, role=body.role,
+                                             full_name=body.full_name)
+    await db.commit()
+    trigger(outbox.id)  # BE-MAIL-01: first attempt right after the response
+    return Response(status_code=200,
+                    headers={"Location": f"/api/v1/users/invites/{invitation.id}"})
+
+
+@router.get("/auth/invites/{token}", response_model=InvitePreviewOut, tags=["auth"])
+async def preview_invite(token: str, db: AsyncSession = Depends(get_db)):
+    """BE-API-05a: what the accept page shows before the person sets a password."""
+    invitation = await find_by_token(db, token)
+    facility = await db.get(Facility, invitation.facility_id)
+    return InvitePreviewOut(email=invitation.email, role=invitation.role,
+                            full_name=invitation.full_name, facility_name=facility.name,
+                            expires_at=invitation.expires_at)
+
+
+@router.post("/auth/accept-invite", response_model=LoginOut, tags=["auth"])
+async def accept(body: AcceptInviteIn, db: AsyncSession = Depends(get_db)):
+    """BE-API-05b: single-use link -> account with the invited role, logged in."""
+    user = await accept_invite(db, token=body.token, password=body.password,
+                               full_name=body.full_name)
     await db.commit()
     await db.refresh(user)
-    return InviteOut(user=UserOut.model_validate(user), temporary_password=temporary_password)
+    return LoginOut(user=UserOut.model_validate(user),
+                    access_token=create_access_token(user),
+                    refresh_token=create_refresh_token(user))
+
+
+@router.get("/users/invites/{invitation_id}", response_model=InviteStatusOut, tags=["users"])
+async def invite_status(invitation_id: uuid.UUID, admin: User = AdminOnly,
+                        db: AsyncSession = Depends(get_db)):
+    """BE-API-05c: invite state plus delivery state. Never includes the link or token."""
+    invitation = await db.get(Invitation, invitation_id)
+    if invitation is None or invitation.facility_id != admin.facility_id:
+        raise AppError("NOT_FOUND", "Invite not found", status=404)
+    delivery = await latest_delivery(db, invitation.id)
+    return InviteStatusOut(
+        id=invitation.id, email=invitation.email, role=invitation.role,
+        full_name=invitation.full_name, status=invitation.status_at(datetime.now(UTC)),
+        expires_at=invitation.expires_at, created_at=invitation.created_at,
+        accepted_at=invitation.accepted_at, invited_by=invitation.invited_by,
+        delivery=DeliveryOut.model_validate(delivery) if delivery else None)

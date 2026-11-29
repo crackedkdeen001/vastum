@@ -3,8 +3,8 @@ from datetime import timedelta
 
 from sqlalchemy import text
 
-from tests.factories import make_item
-from tests.ledger_helpers import event, lagos_today, post_ok, stock_in
+from tests.support.factories import make_item
+from tests.support.ledger_helpers import event, lagos_today, post_ok, stock_in
 
 SOON = lagos_today() + timedelta(days=20)
 LATER = lagos_today() + timedelta(days=200)

@@ -1,6 +1,6 @@
 """REVERSAL: BE-RULE-01 (cancels the original), BE-RULE-08, BE-API-13."""
-from tests.factories import headers_for, make_user
-from tests.ledger_helpers import ago, event, item_on_hand, post_ok, stock_in
+from tests.support.factories import headers_for, make_user
+from tests.support.ledger_helpers import ago, event, item_on_hand, post_ok, stock_in
 
 
 async def _reverse(client, headers, event_id, note="Logged by mistake"):

@@ -1,5 +1,4 @@
 """BE-AUTH-01: argon2id password hashing, 15-min access and 30-day refresh JWTs."""
-import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Literal
@@ -39,10 +38,6 @@ async def hash_password_async(password: str) -> str:
 
 async def verify_password_async(password_hash: str, password: str) -> bool:
     return await to_thread.run_sync(verify_password, password_hash, password)
-
-
-def generate_temporary_password() -> str:
-    return secrets.token_urlsafe(12)
 
 
 def _create_token(user, typ: TokenType, lifetime: timedelta) -> str:

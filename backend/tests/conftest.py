@@ -15,7 +15,8 @@ from alembic import command
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.main import create_app
-from tests.factories import headers_for, make_facility, make_user
+from app.services.email.dispatch import get_outbox_trigger
+from tests.support.factories import headers_for, make_facility, make_user
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -57,6 +58,11 @@ def app(db: AsyncSession):
         yield db
 
     application.dependency_overrides[get_db] = _override_db
+    # BE-MAIL-01: record background delivery kicks instead of running them, so tests
+    # never touch the real email provider or the app's own DB engine.
+    triggered: list = []
+    application.dependency_overrides[get_outbox_trigger] = lambda: triggered.append
+    application.state.triggered = triggered
     return application
 
 
@@ -116,7 +122,7 @@ async def other_admin_headers(db, other_facility):
 
 
 # ---- Phase 2: catalogue fixtures for ledger tests --------------------------
-from tests.factories import make_department, make_item, make_supplier
+from tests.support.factories import make_department, make_item, make_supplier
 
 
 @pytest.fixture

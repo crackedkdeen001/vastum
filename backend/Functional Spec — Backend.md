@@ -49,6 +49,11 @@ All tables have id (UUID), created\_at and updated\_at unless stated. Required f
 | BE-DM-13 | db\_connection | facility\_id\*, name\*, db\_type\* (POSTGRESQL, MYSQL), host\*, port\*, database\_name\*, username\*, password\_encrypted\* (encrypted at rest, never returned by the API), source\_table\*, column\_mapping\* (JSON, same targets as BE-IMP-02), cursor\_column\* (a column that only increases, e.g. updated\_at or an auto-increment id), last\_cursor\_value, sync\_interval\_minutes\* (min 60, default 360), status\* (ACTIVE, PAUSED, FAILING), last\_sync\_at, last\_error |
 | BE-DM-14 | sync\_run | connection\_id\*, started\_at\*, finished\_at, rows\_read, rows\_imported, rows\_rejected, errors (JSON list, first 100), status\* (RUNNING, SUCCEEDED, FAILED) |
 
+| ID | Entity | Fields |
+| --- | --- | --- |
+| BE-DM-15 | invitation | facility\_id\*, email\* (lower-case), role\*, full\_name, token\_hash\* (SHA-256 of the link token; the raw token is never stored here), expires\_at\* (default 7 days), invited\_by\* (user), accepted\_at, accepted\_user\_id, revoked\_at. At most one pending (not accepted, not revoked) invitation per email. The user row is created only when the invite is accepted |
+| BE-DM-16 | email\_outbox | facility\_id\*, kind\* (INVITE), to\_email\*, invitation\_id, payload\_encrypted (the link token, encrypted with a server key; wiped once SENT, FAILED or CANCELLED), status\* (PENDING, SENDING, SENT, FAILED, CANCELLED), attempts\*, next\_attempt\_at\*, locked\_at, last\_error, provider\_message\_id, sent\_at |
+
 stock\_event.source also takes DB\_SYNC for rows brought in by a db\_connection.
 
 **Not stored:** on-hand stock. It is always derived from stock\_event (BE-RULE-01).
@@ -102,7 +107,10 @@ All paths are under /api/v1. All endpoints except auth require a bearer access t
 | BE-API-02 | POST /auth/login | email, password | user, access\_token, refresh\_token | Public |
 | BE-API-03 | POST /auth/refresh | refresh\_token | access\_token | Public |
 | BE-API-04 | GET /me | — | user with role and facility | All |
-| BE-API-05 | POST /users/invite | email, full\_name, role | { user, temporary\_password }. The one-time temporary password is shown once in this response, never stored in plain text, and passed on by the admin (MVP has no email sending) | Admin |
+| BE-API-05 | POST /users/invite | email, role, full\_name (optional) | Empty 200 with a Location header pointing at the invitation (BE-API-05c). The invite email is queued and sent in the background (BE-MAIL); the request never waits for the email provider. 409 if the email already belongs to a user or has a pending invite at another facility. Re-inviting a pending email at the same facility revokes the old link and sends a new one (this is also the recovery path after a failed delivery) | Admin |
+| BE-API-05a | GET /auth/invites/{token} | — | email, role, full\_name, facility\_name, expires\_at for the accept page. INVITE\_INVALID (unknown, used or revoked) or INVITE\_EXPIRED | Public |
+| BE-API-05b | POST /auth/accept-invite | token, password, full\_name (required if the invite has none) | user, access\_token, refresh\_token. Creates the user with the invited role in the inviting facility; the link is single-use | Public |
+| BE-API-05c | GET /users/invites/{id} | — | invitation (email, role, status PENDING / ACCEPTED / EXPIRED / REVOKED, expires\_at) plus delivery (status, attempts, last\_error, next\_attempt\_at, sent\_at) | Admin |
 | BE-API-06 | GET, POST /departments; PATCH /departments/{id} | name, is\_active | department | GET all; write Admin |
 | BE-API-07 | GET, POST /items; PATCH /items/{id} | item fields (BE-DM-04); GET supports ?search=&category= | item | GET all; write Admin |
 | BE-API-08 | GET, POST /suppliers; PATCH /suppliers/{id} | name, phone | supplier | GET all; write Admin |
@@ -145,7 +153,22 @@ All paths are under /api/v1. All endpoints except auth require a bearer access t
 | BE-API-35 | POST /connections/{id}/sync | — | sync\_run (starts now; runs BE-IMP-09 to 12) | Admin |
 | BE-API-36 | GET /connections/{id}/runs | paginated | sync\_run list, newest first | Admin |
 
-**Error codes:** VALIDATION\_ERROR, UNAUTHORISED, FORBIDDEN, NOT\_FOUND, INSUFFICIENT\_STOCK, EXPIRY\_REQUIRED, REASON\_REQUIRED, INVALID\_REFERENCE, ALREADY\_REVERSED, REVERSAL\_WINDOW\_CLOSED, IMPORT\_MAPPING\_INVALID, CONNECTION\_FAILED, NOT\_READ\_ONLY.
+**Error codes:** VALIDATION\_ERROR, UNAUTHORISED, FORBIDDEN, NOT\_FOUND, INSUFFICIENT\_STOCK, EXPIRY\_REQUIRED, REASON\_REQUIRED, INVALID\_REFERENCE, ALREADY\_REVERSED, REVERSAL\_WINDOW\_CLOSED, IMPORT\_MAPPING\_INVALID, CONNECTION\_FAILED, NOT\_READ\_ONLY, INVITE\_INVALID, INVITE\_EXPIRED.
+
+## BE-MAIL. Outgoing email (invites)
+
+Emails are sent through Resend. They go through a transactional outbox: the email\_outbox row is written in the same transaction as the invitation, so an invite can never be lost between "saved" and "sent", and the API never waits for the provider.
+
+| ID | Rule |
+| --- | --- |
+| BE-MAIL-01 | After the invite request commits, one delivery attempt starts in the background. A worker also runs every 30 seconds and on startup, and claims due rows with FOR UPDATE SKIP LOCKED so two workers never send the same email |
+| BE-MAIL-02 | Every request to Resend carries Idempotency-Key = the outbox row id, so a retry after a lost response does not send a second email |
+| BE-MAIL-03 | Network errors, timeouts, HTTP 5xx and 429 are retried with exponential backoff: 30 s × 2^(attempt − 1), capped at 1 hour, with jitter (half fixed, half random). A 429 Retry-After header is honoured. At most 10 attempts, then FAILED |
+| BE-MAIL-04 | HTTP 400, 401, 403, 404 and 422 (bad key, unverified sender, invalid recipient) are not retried: the row becomes FAILED with the provider's message in last\_error |
+| BE-MAIL-05 | If RESEND\_API\_KEY is not set, the worker leaves rows untouched: they stay PENDING and due, no attempts are used, and a warning is logged once. Any instance that has a key can still send them, and queued invites go out automatically once the key is configured |
+| BE-MAIL-06 | A row left in SENDING for more than 5 minutes (crash, restart, free-tier sleep) is put back to PENDING |
+| BE-MAIL-07 | An outbox row whose invitation has been accepted, revoked or has expired is CANCELLED instead of sent |
+| BE-MAIL-08 | Link tokens and invite links are never logged or returned by any admin endpoint. The /auth/invites/{token} path is redacted in access logs |
 
 ## BE-SYNC. Sync protocol
 
