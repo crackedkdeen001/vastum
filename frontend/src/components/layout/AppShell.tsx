@@ -4,6 +4,7 @@ import {
   PenLine, Package2, History, LayoutDashboard,
   Lightbulb, TrendingUp, Upload, Settings, RefreshCw,
   MoreHorizontal, LogOut, X,
+  type LucideIcon,
 } from 'lucide-react'
 import { useAuth } from '@/hooks/useAuth'
 import { AppSyncBadge } from '@/components/ui/SyncBadge'
@@ -15,20 +16,20 @@ import type { Role } from '@/stores/authStore'
 type NavItem = {
   path: string
   label: string
-  Icon: React.ComponentType<{ className?: string; strokeWidth?: number }>
+  Icon: LucideIcon
   roles: Role[]
 }
 
 const ALL_ITEMS: NavItem[] = [
-  { path: '/log',              label: 'Log',           Icon: PenLine,         roles: ['admin', 'logger'] },
-  { path: '/stock',            label: 'Stock',          Icon: Package2,        roles: ['admin', 'logger', 'viewer'] },
-  { path: '/history',          label: 'History',        Icon: History,         roles: ['admin', 'logger', 'viewer'] },
-  { path: '/dashboard',        label: 'Dashboard',      Icon: LayoutDashboard, roles: ['admin', 'logger', 'viewer'] },
-  { path: '/recommendations',  label: 'Recommend.',     Icon: Lightbulb,       roles: ['admin', 'viewer'] },
-  { path: '/analytics',        label: 'Analytics',      Icon: TrendingUp,      roles: ['admin', 'viewer'] },
-  { path: '/import',           label: 'Import',         Icon: Upload,          roles: ['admin'] },
-  { path: '/settings',         label: 'Settings',       Icon: Settings,        roles: ['admin', 'logger', 'viewer'] },
-  { path: '/sync',             label: 'Sync',           Icon: RefreshCw,       roles: ['admin', 'logger', 'viewer'] },
+  { path: '/log', label: 'Log', Icon: PenLine, roles: ['admin', 'logger'] },
+  { path: '/stock', label: 'Stock', Icon: Package2, roles: ['admin', 'logger', 'viewer'] },
+  { path: '/history', label: 'History', Icon: History, roles: ['admin', 'logger', 'viewer'] },
+  { path: '/dashboard', label: 'Dashboard', Icon: LayoutDashboard, roles: ['admin', 'logger', 'viewer'] },
+  { path: '/recommendations', label: 'Recommend.', Icon: Lightbulb, roles: ['admin', 'viewer'] },
+  { path: '/analytics', label: 'Analytics', Icon: TrendingUp, roles: ['admin', 'viewer'] },
+  { path: '/import', label: 'Import', Icon: Upload, roles: ['admin'] },
+  { path: '/settings', label: 'Settings', Icon: Settings, roles: ['admin', 'logger', 'viewer'] },
+  { path: '/sync', label: 'Sync', Icon: RefreshCw, roles: ['admin', 'logger', 'viewer'] },
 ]
 
 function getNavItems(role: Role | null) {
@@ -64,7 +65,7 @@ function Sidebar({
   onSignOut,
 }: {
   items: NavItem[]
-  user: { name: string } | null
+  user: { fullName: string } | null
   onSignOut: () => void
 }) {
   return (
@@ -90,7 +91,7 @@ function Sidebar({
       <div className="space-y-3 border-t border-divider-subtle px-4 py-4">
         <AppSyncBadge />
         <div className="flex items-center justify-between gap-2">
-          <span className="truncate text-sm text-ink">{user?.name}</span>
+          <span className="truncate text-sm text-ink">{user?.fullName}</span>
           <button
             onClick={onSignOut}
             className="shrink-0 rounded-lg p-1.5 text-text-muted transition-colors hover:bg-bg hover:text-critical"

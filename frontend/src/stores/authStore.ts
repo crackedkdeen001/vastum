@@ -5,7 +5,7 @@ export type Role = 'admin' | 'logger' | 'viewer'
 
 export interface AuthUser {
   id: string
-  name: string
+  fullName: string
   email: string
   facilityId: string
 }

@@ -10,7 +10,15 @@ import { Input, Label } from '@/components/ui/Input'
 import { PasswordChecklist, checkPassword, isPasswordValid } from '@/components/ui/PasswordChecklist'
 import { useAuthStore } from '@/stores/authStore'
 import { api } from '@/api/client'
-import type { AuthUser, Role } from '@/stores/authStore'
+import type { Role } from '@/stores/authStore'
+
+interface UserOut {
+  id: string
+  facility_id: string
+  full_name: string
+  email: string
+  role: Role
+}
 
 const schema = z.object({
   facilityName:    z.string().min(2, 'Enter your facility name'),
@@ -29,8 +37,7 @@ const schema = z.object({
 type FormValues = z.infer<typeof schema>
 
 interface RegisterResponse {
-  user: AuthUser
-  role: Role
+  user: UserOut
   access_token: string
   refresh_token: string
 }
@@ -50,11 +57,16 @@ export default function RegisterPage() {
     try {
       const res = await api.public.post<RegisterResponse>('/auth/register', {
         facility_name: values.facilityName,
-        name:          values.fullName,
+        full_name:     values.fullName,
         email:         values.email,
         password:      values.password,
       })
-      setAuth(res.user, res.role, res.access_token, res.refresh_token)
+      setAuth(
+        { id: res.user.id, fullName: res.user.full_name, email: res.user.email, facilityId: res.user.facility_id },
+        res.user.role,
+        res.access_token,
+        res.refresh_token,
+      )
       navigate('/setup', { replace: true })
     } catch (err) {
       setServerError(err instanceof Error ? err.message : 'Registration failed. Please try again.')
