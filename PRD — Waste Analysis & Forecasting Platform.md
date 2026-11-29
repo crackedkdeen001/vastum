@@ -44,7 +44,7 @@ Links: [Functional Spec — Frontend](https://claude.ai/artifact/9DfSUc8yse9dqJp
 
 **Problem.** Hospitals over-order some supplies and run out of others. Stock expires on shelves, waste goes unrecorded, and nobody can see which items, wards or habits cause the most loss. Many Nigerian facilities track stock on paper or spreadsheets, often with unreliable internet.
 
-**Solution.** A web app that works offline. Staff log stock in, usage and waste in a few taps. The system records what everything costs, shows where waste is concentrated, forecasts demand, and recommends specific actions with a naira saving attached.
+**Solution.** A web app that works offline. Staff log stock in, usage and waste in a few taps. The system records what everything costs, shows where waste is concentrated, forecasts demand, and recommends specific actions with a naira saving attached. Hospitals that already run an inventory, pharmacy or hospital management system bring their existing records in, so they start with their history instead of a blank slate.
 
 **SDG 12 alignment:**
 
@@ -99,10 +99,10 @@ The organisers' [Health Track folder](https://drive.google.com/drive/folders/1yz
 | F4 | Offline mode | App opens and logging works with no internet; events sync automatically when back online | MVP | FE, BE |
 | F5 | Analysis dashboard | KPI cards in the app plus a full interactive dashboard built by the data analyst and embedded in the app | MVP | FE, BE, DA |
 | F6 | AI forecasting and recommendations | Demand forecast, reorder suggestions, expiry risk, waste anomaly alerts, and plain-language recommendations with NGN savings | MVP | BE, DA |
-| F7 | Import existing inventory | Upload a CSV or spreadsheet export with column mapping | MVP (file import only) | FE, BE |
+| F7 | Import from existing systems | Hospitals with an existing inventory, pharmacy or hospital management system bring their data in. MVP: export from that system to CSV or spreadsheet and upload with column mapping. Or link their database directly (read-only) for scheduled automatic sync | MVP (file import, plus direct read-only link to PostgreSQL or MySQL) | FE, BE |
 | F8 | Alerts and reports | In-app alerts (low stock, near expiry, waste spike); export monthly report | Post-MVP | FE, BE |
 
-Live database connectors and API ingest (the full version of F7) are **Post-MVP** and appear in the pitch as roadmap.
+API ingest and database connectors beyond PostgreSQL and MySQL (the rest of F7) are **Post-MVP** and appear in the pitch as roadmap.
 
 ## 4. MVP scope
 
@@ -117,13 +117,13 @@ The MVP is one facility, logged by hand, demoed on a simulated 2018–2024 ledge
 - App KPI cards and recommendations panel
 - Embedded analyst dashboard (needs internet)
 - Nightly AI run plus a manual "Re-analyse" button
-- CSV/spreadsheet import with column mapping
+- Import from existing systems: CSV/spreadsheet export uploaded with column mapping, or a direct read-only link to the hospital's PostgreSQL or MySQL database with scheduled sync
 - Simulated demo ledger driven by the official dataset (one Nigerian region), with item prices from real public data
 
 **Out of the MVP:**
 
 - Multiple facilities per organisation and cross-facility transfers
-- Live database connectors and API ingest
+- API ingest, and database connectors beyond PostgreSQL and MySQL
 - Email alerts and PDF reports
 - Barcode scanning, RFID or sensors
 - Budgets
@@ -136,7 +136,8 @@ The MVP is one facility, logged by hand, demoed on a simulated 2018–2024 ledge
 3. **Receive stock.** Logger picks Stock In → item → batch number, expiry, quantity, unit cost, supplier → saves. A new batch is created.
 4. **Work offline.** Connection drops → a badge shows "Offline · 3 pending" → logging continues → connection returns → events sync → badge shows "Synced". Any rejected event is listed with a reason.
 5. **Act on a recommendation.** Admin opens Dashboard → sees "₦85,000 of Ceftriaxone will expire unused" → opens it to see the evidence → marks it Done or Dismissed.
-6. **Import existing records.** Admin uploads a spreadsheet → maps its columns to fields → previews → confirms → sees an import report (rows imported, rows rejected and why).
+6. **Import existing records.** Admin exports stock records from the hospital's existing system as a spreadsheet, uploads it → maps its columns to fields → previews → confirms → sees an import report (rows imported, rows rejected and why).
+7. **Link an existing database.** Admin opens Import → Link database → enters the database type, address and read-only credentials → tests the connection → picks the stock table → maps its columns → sets a sync interval. New rows then arrive automatically, and each sync shows rows imported and rejected.
 
 ## 5. Constraints, assumptions and deliverables
 
