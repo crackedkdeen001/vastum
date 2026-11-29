@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- App icon: dark rounded square, Vastum mark -->
+  <rect width="512" height="512" rx="110" fill="#0B1215"/>
+
+  <!-- Three stacked bars (left arm accent, graduating opacity) -->
+  <rect x="108" y="120" width="148" height="26" rx="8" fill="#FFFFFF"/>
+  <rect x="108" y="156" width="110" height="26" rx="8" fill="#FFFFFF" opacity="0.65"/>
+  <rect x="108" y="192" width="72"  height="26" rx="8" fill="#FFFFFF" opacity="0.35"/>
+
+  <!-- V mark: left arm (white) -->
+  <polygon points="108,232 196,400 236,400 148,232" fill="#FFFFFF"/>
+
+  <!-- V mark: right arm (monitor-accent teal) -->
+  <polygon points="256,232 344,400 420,232 380,232 344,336 296,232" fill="#2DD4BF"/>
+</svg>
