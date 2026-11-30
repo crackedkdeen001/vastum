@@ -41,6 +41,28 @@ def make_cipher(settings: Settings) -> Cipher:
     return Cipher(MultiFernet([Fernet(k) for k in dict.fromkeys(keys)]))
 
 
+def make_connection_cipher(settings: Settings) -> Cipher:
+    """Database-link passwords (BE-IMP-13). CONNECTION_ENCRYPTION_KEY when set; reading also
+    accepts the app key and the derived key, so setting a key later never strands a saved
+    password (the lesson from the queued-invite incident)."""
+    keys = [k for k in (settings.connection_encryption_key, settings.app_encryption_key) if k]
+    keys.append(_derived_key(settings))
+    return Cipher(MultiFernet([Fernet(k) for k in dict.fromkeys(keys)]))
+
+
+@lru_cache
+def _connection_cipher() -> Cipher:
+    return make_connection_cipher(get_settings())
+
+
+def encrypt_connection_secret(plaintext: str) -> str:
+    return _connection_cipher().encrypt(plaintext)
+
+
+def decrypt_connection_secret(ciphertext: str) -> str:
+    return _connection_cipher().decrypt(ciphertext)
+
+
 @lru_cache
 def _cipher() -> Cipher:
     return make_cipher(get_settings())

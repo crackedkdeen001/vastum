@@ -1,13 +1,14 @@
 """BE-IMP-04: turn one file row into the values for a stock event."""
 import datetime as dt
 import re
+import uuid
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from app.services.imports.mapping import ColumnMapping
-from app.services.imports.reader import FileRow
+from app.services.imports.reader import SPREADSHEET_TYPES, FileRow
 from app.services.imports.synonyms import (
     UNIMPORTABLE,
     resolve_category,
@@ -58,8 +59,15 @@ def sort_key(row: PreparedRow):
 
 
 def json_value(value: Any) -> Any:
+    """JSON-safe copy of a cell (spreadsheets and source databases) for reports."""
     if isinstance(value, dt.datetime | dt.date | dt.time):
         return value.isoformat()
+    if isinstance(value, Decimal):
+        return int(value) if value == value.to_integral_value() else float(value)
+    if isinstance(value, uuid.UUID):
+        return str(value)
+    if isinstance(value, bytes | bytearray | memoryview):
+        return bytes(value).hex()
     if isinstance(value, dt.timedelta):
         return str(value)
     return value
@@ -226,8 +234,9 @@ def _prepare(row_no: int, values: dict[str, Any], original: dict[str, Any],
             raise _Invalid("Transfer source and destination are the same department")
 
     raw_batch = pick("batch_number")
-    if file_type != "csv" and isinstance(raw_batch, int | float) and not isinstance(raw_batch,
-                                                                                     bool):
+    # Spreadsheets only: a database column typed as a number is a number on purpose.
+    if file_type in SPREADSHEET_TYPES and isinstance(raw_batch, int | float) and not isinstance(
+            raw_batch, bool):
         # Kept exactly as the spreadsheet stored it; leading zeros may already be gone.
         prepared.batch_number = str(raw_batch)
         prepared.warnings.append({

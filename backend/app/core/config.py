@@ -36,6 +36,7 @@ class Settings(BaseSettings):
     dashboard_embed_url: str = ""
     analyst_db_password: str = ""
     connection_encryption_key: str = ""
+    db_link_timeout_seconds: float = 10.0
     # Outgoing email (BE-MAIL). Without an API key invites queue until it is set.
     resend_api_key: str = ""
     resend_base_url: str = "https://api.resend.com"

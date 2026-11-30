@@ -4,6 +4,7 @@ Used twice: by preview as a dry run inside a savepoint that is rolled back (exac
 nothing kept, no item locks), and by commit for real, committing every CHUNK rows.
 """
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -93,7 +94,18 @@ def _reject_message(code: str, p: PreparedRow) -> str:
 
 
 async def run_import(db: AsyncSession, *, actor: Actor, file_name: str, file_hash: str,
-                     parsed: ParsedFile, mapping: ColumnMapping, dry_run: bool) -> RunResult:
+                     parsed: ParsedFile, mapping: ColumnMapping, dry_run: bool,
+                     event_id_for: Callable[[PreparedRow], uuid.UUID] | None = None,
+                     note_for: Callable[[PreparedRow], str] | None = None,
+                     source: str = "IMPORT") -> RunResult:
+    """Shared by file import (BE-IMP-05) and the database link (BE-IMP-09/11), which passes
+    its own row ids (connection + primary key), notes and source = DB_SYNC."""
+    if event_id_for is None:
+        def event_id_for(p: PreparedRow) -> uuid.UUID:
+            return event_id(actor.facility_id, file_hash, p.row)
+    if note_for is None:
+        def note_for(p: PreparedRow) -> str:
+            return f"Imported from {file_name}, row {p.row}"
     outcomes: dict[int, RowOutcome] = {}
     prepared: list[PreparedRow] = []
     for file_row in parsed.rows:
@@ -118,10 +130,10 @@ async def run_import(db: AsyncSession, *, actor: Actor, file_name: str, file_has
                                       ("suppliers", suppliers))}
 
     # Created in both modes; a dry run's savepoint rollback removes them again.
-    for name, source in items.missing.values():
+    for name, first_row in items.missing.values():
         items.by_key[name.lower()] = Item(
-            facility_id=actor.facility_id, name=name, category=source.category or "other",
-            base_unit=source.base_unit or "unit")
+            facility_id=actor.facility_id, name=name, category=first_row.category or "other",
+            base_unit=first_row.base_unit or "unit")
     for names in (departments, suppliers):
         for name, _ in names.missing.values():
             names.by_key[name.lower()] = names.model(facility_id=actor.facility_id, name=name)
@@ -130,7 +142,7 @@ async def run_import(db: AsyncSession, *, actor: Actor, file_name: str, file_has
     await db.flush()
 
     # BE-IMP-06: find rows already imported with one query instead of one per row.
-    ids = {p.row: event_id(actor.facility_id, file_hash, p.row) for p in prepared}
+    ids = {p.row: event_id_for(p) for p in prepared}
     existing: set[uuid.UUID] = set()
     id_list = list(ids.values())
     for start in range(0, len(id_list), 5_000):
@@ -144,32 +156,33 @@ async def run_import(db: AsyncSession, *, actor: Actor, file_name: str, file_has
                                          message="Already imported")
             continue
         outcomes[p.row] = await _apply(db, actor, p, items, departments, suppliers,
-                                       file_name, file_hash, dry_run, cache)
+                                       ids[p.row], note_for(p), source, dry_run, cache)
         if not dry_run and done % CHUNK == 0:
             await db.commit()
 
     return RunResult(outcomes=[outcomes[r] for r in sorted(outcomes)], will_create=will_create)
 
 
-async def _apply(db, actor, p: PreparedRow, items, departments, suppliers, file_name,
-                 file_hash, dry_run, cache: BalanceCache) -> RowOutcome:
+async def _apply(db, actor, p: PreparedRow, items, departments, suppliers,
+                 row_event_id: uuid.UUID, note: str, source: str, dry_run: bool,
+                 cache: BalanceCache) -> RowOutcome:
     outcome = RowOutcome(row=p.row, status="VALID", values=p.values, warnings=list(p.warnings))
     try:
         data = EventIn(
-            id=event_id(actor.facility_id, file_hash, p.row), type=p.event_type,
+            id=row_event_id, type=p.event_type,
             item_id=items.id_of(p.item_name), quantity=p.quantity, occurred_at=p.occurred_at,
             batch_number=p.batch_number, expiry_date=p.expiry_date,
             unit_cost_kobo=p.unit_cost_kobo, waste_reason=p.waste_reason,
             department_id=departments.id_of(p.department_name),
             to_department_id=departments.id_of(p.to_department_name),
             supplier_id=suppliers.id_of(p.supplier_name) if p.event_type == "STOCK_IN" else None,
-            note=f"Imported from {file_name}, row {p.row}"[:1000])
+            note=note[:1000])
     except ValidationError:
         outcome.status, outcome.code = "INVALID", "VALIDATION_ERROR"
         outcome.message = _reject_message("VALIDATION_ERROR", p)
         return outcome
     try:
-        result = await apply_event(db, actor, data, source="IMPORT", lock=not dry_run,
+        result = await apply_event(db, actor, data, source=source, lock=not dry_run,
                                    balance_cache=cache, known_new=True)
     except AppError as exc:
         outcome.status, outcome.code, outcome.message = "INVALID", exc.code, exc.message
