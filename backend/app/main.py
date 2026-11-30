@@ -1,5 +1,4 @@
 from contextlib import asynccontextmanager
-from datetime import datetime
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI
@@ -10,7 +9,6 @@ from app.core.config import Settings, get_settings
 from app.core.errors import register_error_handlers
 from app.core.logging import install_log_filters
 from app.services.connections.sync import run_due_connections
-from app.services.email.dispatch import run_outbox_worker
 
 
 def _lifespan(settings: Settings):
@@ -19,10 +17,6 @@ def _lifespan(settings: Settings):
         scheduler = None
         if settings.enable_scheduler:
             scheduler = AsyncIOScheduler(timezone="Africa/Lagos")
-            # BE-MAIL-01/06: every 30 s, and once straight away on startup.
-            scheduler.add_job(run_outbox_worker, "interval", seconds=30, id="email-outbox",
-                              max_instances=1, coalesce=True,
-                              next_run_time=datetime.now())
             # BE-IMP-10: database links that are due, checked every 5 minutes.
             scheduler.add_job(run_due_connections, "interval", minutes=5, id="db-links",
                               max_instances=1, coalesce=True)

@@ -45,13 +45,9 @@ services:
         sync: false
       - key: ANALYST_DB_PASSWORD
         sync: false
-      - key: RESEND_API_KEY
-        sync: false                    # invites queue until this is set (BE-MAIL-05)
-      - key: EMAIL_FROM
-        sync: false                    # needs a domain verified in Resend; onboarding@resend.dev only reaches the account owner
       - key: FRONTEND_URL
         sync: false                    # the Vercel app; invite links go to {FRONTEND_URL}/invite/accept?token=...
       - key: APP_ENCRYPTION_KEY
-        sync: false                    # Fernet key; same generator command as below
+        sync: false                    # Fernet key (also a fallback key for saved DB-link passwords)
       - key: CONNECTION_ENCRYPTION_KEY
         sync: false                    # Fernet key: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"

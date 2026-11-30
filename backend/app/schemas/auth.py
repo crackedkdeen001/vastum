@@ -111,9 +111,12 @@ class AccessTokenOut(ORMModel):
     access_token: str
 
 
+InviteRole = Literal["logger", "viewer"]  # admins are not invited (BE-API-05)
+
+
 class InviteIn(_EmailNormalised):
     email: EmailStr
-    role: Role
+    role: InviteRole
     full_name: str | None = Field(None, min_length=1, max_length=200)
 
 
@@ -131,12 +134,15 @@ class AcceptInviteIn(StrictModel):
     full_name: str | None = Field(None, min_length=1, max_length=200)
 
 
-class DeliveryOut(ORMModel):
-    status: str
-    attempts: int
-    last_error: str | None
-    next_attempt_at: UTCDateTime | None
-    sent_at: UTCDateTime | None
+class InviteCreatedOut(ORMModel):
+    """BE-API-05: shown to the inviting admin once; the frontend writes the email around it."""
+    id: uuid.UUID
+    email: str
+    mailto: str  # recipient only ("mailto:<invitee>"); the frontend appends subject and body
+    role: Role
+    full_name: str | None
+    expires_at: UTCDateTime
+    link: str
 
 
 class InviteStatusOut(ORMModel):
@@ -149,4 +155,3 @@ class InviteStatusOut(ORMModel):
     created_at: UTCDateTime
     accepted_at: UTCDateTime | None
     invited_by: uuid.UUID
-    delivery: DeliveryOut | None

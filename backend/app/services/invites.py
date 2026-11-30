@@ -1,20 +1,18 @@
 """Invite by email (BE-API-05, 05a, 05b; BE-DM-15)."""
 import hashlib
 import secrets
-import uuid
 from datetime import UTC, datetime, timedelta
+from urllib.parse import quote
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.core.crypto import encrypt
 from app.core.errors import AppError
 from app.core.security import hash_password_async
-from app.models.invite import EmailOutbox, Invitation
+from app.models.invite import Invitation
 from app.models.user import User
-from app.services.email.outbox import cancel_for_invitation
 
 
 def hash_token(token: str) -> str:
@@ -32,8 +30,9 @@ async def _email_has_account(db: AsyncSession, email: str) -> bool:
 
 async def create_invite(db: AsyncSession, admin: User, *, email: str, role: str,
                         full_name: str | None, now: datetime | None = None
-                        ) -> tuple[Invitation, EmailOutbox]:
-    """Stores the invitation and its queued email in the caller's transaction."""
+                        ) -> tuple[Invitation, str]:
+    """Stores the invitation (only a hash of its token) and returns it with the raw token.
+    The token goes back to the inviting admin once, inside the link they send themselves."""
     now = now or datetime.now(UTC)
     if await _email_has_account(db, email):
         raise _email_taken()
@@ -46,7 +45,6 @@ async def create_invite(db: AsyncSession, admin: User, *, email: str, role: str,
             raise _email_taken()
         # Re-invite (or an expired invite elsewhere): the old link stops working.
         pending.revoked_at = now
-        await cancel_for_invitation(db, pending.id)
         await db.flush()
 
     token = secrets.token_urlsafe(32)
@@ -54,18 +52,13 @@ async def create_invite(db: AsyncSession, admin: User, *, email: str, role: str,
         facility_id=admin.facility_id, email=email, role=role, full_name=full_name,
         token_hash=hash_token(token), invited_by=admin.id,
         expires_at=now + timedelta(hours=get_settings().invite_ttl_hours))
-    outbox = EmailOutbox(facility_id=admin.facility_id, kind="INVITE", to_email=email,
-                         payload_encrypted=encrypt(token), next_attempt_at=now)
     try:
         async with db.begin_nested():
             db.add(invitation)
             await db.flush()
-            outbox.invitation_id = invitation.id
-            db.add(outbox)
-            await db.flush()
     except IntegrityError as exc:  # concurrent invite for the same email
         raise _email_taken() from exc
-    return invitation, outbox
+    return invitation, token
 
 
 async def find_by_token(db: AsyncSession, token: str, *, now: datetime | None = None,
@@ -105,12 +98,16 @@ async def accept_invite(db: AsyncSession, *, token: str, password: str,
         raise _email_taken() from exc
     invitation.accepted_at = now
     invitation.accepted_user_id = user.id
-    await cancel_for_invitation(db, invitation.id)
     await db.flush()
     return user
 
 
-async def latest_delivery(db: AsyncSession, invitation_id: uuid.UUID) -> EmailOutbox | None:
-    return await db.scalar(select(EmailOutbox).where(EmailOutbox.invitation_id == invitation_id)
-                           .order_by(EmailOutbox.created_at.desc()).limit(1))
+def invite_link(token: str) -> str:
+    """BE-API-05: the single-use sign-up link the admin sends (the frontend writes the email)."""
+    return f"{get_settings().frontend_url.rstrip('/')}/invite/accept?token={token}"
 
+
+def invite_mailto(email: str) -> str:
+    """BE-API-05: the recipient-only mailto URI (RFC 6068). The frontend appends the subject
+    and body it writes."""
+    return f"mailto:{quote(email, safe='@')}"
