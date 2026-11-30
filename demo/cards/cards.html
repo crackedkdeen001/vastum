@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Vastum demo cards</title>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600&family=Space+Grotesk:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root { --bg:#F4F7F7; --ink:#0B1215; --teal:#0F766E; --glow:#2DD4BF; --muted:#5F6E70; --border:#E1E7E7;
+    --g:'Space Grotesk',system-ui,sans-serif; --j:'Plus Jakarta Sans',system-ui,sans-serif; --m:'JetBrains Mono',ui-monospace,monospace; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  html,body { width:1280px; height:720px; overflow:hidden; }
+  body { background:var(--bg); color:var(--ink); font-family:var(--j); }
+  body.dark { background:var(--ink); color:#fff; }
+  body.transparent { background:transparent; }
+  .stage { position:relative; width:1280px; height:720px; display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; }
+  .label { font-family:var(--m); font-size:14px; letter-spacing:.18em; text-transform:uppercase; color:var(--teal); }
+  .dark .label { color:var(--glow); }
+  h1 { font-family:var(--g); font-weight:500; letter-spacing:-0.02em; }
+  .fade { opacity:0; animation:fadeUp .7s ease-out forwards; }
+  @keyframes fadeUp { from { opacity:0; transform:translateY(10px); } to { opacity:1; transform:none; } }
+  .ecg { position:absolute; left:0; width:1280px; height:160px; }
+  .ecg path { fill:none; stroke:var(--glow); stroke-width:3; stroke-linecap:round; stroke-linejoin:round;
+    filter:drop-shadow(0 0 6px rgba(45,212,191,.85)) drop-shadow(0 0 18px rgba(45,212,191,.45)); }
+  .ecg .draw { stroke-dasharray:2200; stroke-dashoffset:2200; animation:draw 2.2s cubic-bezier(.5,0,.3,1) forwards; }
+  .ecg.light path { stroke:var(--teal); filter:none; opacity:.35; stroke-width:2.5; }
+  @keyframes draw { to { stroke-dashoffset:0; } }
+  .hook h1 { font-size:54px; line-height:1.18; max-width:1000px; }
+  .hook h1 em { font-style:normal; color:var(--glow); text-shadow:0 0 24px rgba(45,212,191,.45); }
+  .problem h1 { font-size:76px; line-height:1.1; margin-top:26px; }
+  .dots { display:flex; gap:8px; margin-top:28px; justify-content:center; }
+  .dots i { width:28px; height:4px; border-radius:2px; background:var(--border); }
+  .dots i.on { background:var(--teal); }
+  .logo { display:flex; align-items:center; gap:22px; }
+  .logo img { width:104px; height:104px; }
+  .logo span { font-family:var(--g); font-size:84px; font-weight:500; letter-spacing:-0.03em; }
+  .tagline { font-size:32px; font-weight:500; margin-top:34px; }
+  .tagline b { color:var(--teal); font-weight:600; }
+  .dark .tagline b { color:var(--glow); }
+  .team { margin-top:46px; font-family:var(--m); font-size:15px; letter-spacing:.04em; color:rgba(255,255,255,.75); }
+  .team .sep { color:var(--glow); margin:0 14px; }
+  .stats { display:flex; gap:28px; margin-top:40px; }
+  .stat { width:350px; background:#fff; border:1px solid var(--border); border-radius:22px; padding:32px 26px; text-align:left; }
+  .stat .v { font-family:var(--g); font-size:30px; font-weight:600; color:var(--teal); }
+  .stat .k { font-family:var(--m); font-size:13px; letter-spacing:.14em; text-transform:uppercase; color:var(--muted); margin-top:14px; }
+  .stat .d { font-size:15px; margin-top:8px; line-height:1.4; }
+  .impact h1 { font-size:44px; margin-top:18px; }
+  .foot { position:absolute; bottom:40px; font-family:var(--m); font-size:12px; letter-spacing:.06em; color:var(--muted); }
+  .cap-wrap { position:absolute; left:0; right:0; bottom:34px; display:flex; justify-content:center; }
+  .cap { background:rgba(11,18,21,.85); color:#fff; font-weight:500; font-size:26px; line-height:1.35; padding:13px 30px; border-radius:999px; max-width:900px; }
+</style>
+</head>
+<body>
+<div class="stage" id="stage"></div>
+<script>
+const LOGO = '../../frontend/public/favicon.svg';
+const P = 'M0,80 L410,80 L425,62 L440,80 L490,80 L505,20 L525,140 L545,48 L560,80 L600,80 L625,70 L650,80 L1280,80';
+const ecg = (top, cls='') => `<svg class="ecg ${cls}" style="top:${top}px" viewBox="0 0 1280 160"><path class="draw" d="${P}"/></svg>`;
+const PROBLEMS = ['Drugs expire on shelves.', 'Others run out.', 'Stock is tracked on paper.', 'Nobody sees the loss.'];
+const CARDS = {
+  hook: { dark:true, html:() => `${ecg(150)}
+    <div class="hook" style="margin-top:150px">
+      <div class="label fade" style="animation-delay:2.0s">10Alytics Global Hackathon 2026 · Health</div>
+      <h1 class="fade" style="animation-delay:2.4s;margin-top:22px">Every expired vial is money that could have <em>treated a patient.</em></h1>
+    </div>` },
+  intro: { html:() => `${ecg(70,'light')}
+    <div class="logo fade" style="animation-delay:.2s"><img src="${LOGO}"><span>Vastum</span></div>
+    <div class="tagline fade" style="animation-delay:.7s">See, measure and <b>cut medical supply waste.</b></div>` },
+  impact: { html:() => `
+    <div class="impact"><div class="label fade">Impact assessment</div><h1 class="fade" style="animation-delay:.2s">What Vastum changes</h1></div>
+    <div class="stats">
+      <div class="stat fade" style="animation-delay:.6s"><div class="v">[WASTE VALUE CUT]</div><div class="k">Waste value cut</div><div class="d">Naira saved, baseline vs with Vastum.</div></div>
+      <div class="stat fade" style="animation-delay:1.0s"><div class="v">[STOCKOUTS PREVENTED]</div><div class="k">Stockouts prevented</div><div class="d">Fewer days without critical items.</div></div>
+      <div class="stat fade" style="animation-delay:1.4s"><div class="v">[CO₂e AVOIDED]</div><div class="k">CO₂e avoided</div><div class="d">Less healthcare waste incinerated.</div></div>
+    </div>
+    <div class="foot fade" style="animation-delay:1.8s">Demo data · synthetic, not real-world evidence.</div>` },
+  close: { dark:true, html:() => `${ecg(60)}
+    <div class="logo fade" style="animation-delay:.3s;margin-top:40px"><img src="${LOGO}"><span>Vastum</span></div>
+    <div class="tagline fade" style="animation-delay:.9s">Vastum. <b>Waste less. Treat more.</b></div>
+    <div class="team fade" style="animation-delay:1.5s">Kamal · Backend<span class="sep">|</span>Chukwudi Jones · Data Analytics<span class="sep">|</span>Oyeyipo Emmanuel · Frontend</div>` },
+};
+PROBLEMS.forEach((t, i) => { CARDS['problem'+(i+1)] = { html:() => `<div class="problem"><div class="label">The problem</div>
+  <h1 class="fade" style="animation-delay:.1s">${t}</h1><div class="dots">${PROBLEMS.map((_,j)=>`<i class="${j<=i?'on':''}"></i>`).join('')}</div></div>` }; });
+const q = new URLSearchParams(location.search), stage = document.getElementById('stage');
+if (q.has('caption')) {
+  document.body.className = 'transparent';
+  stage.innerHTML = `<div class="cap-wrap"><div class="cap">${q.get('caption')}</div></div>`;
+  document.fonts.ready.then(() => window.__ready = true);
+} else {
+  const card = CARDS[q.get('card')];
+  if (card.dark) document.body.className = 'dark';
+  document.fonts.ready.then(() => { stage.innerHTML = card.html(); window.__ready = true; });
+}
+</script>
+</body>
+</html>
