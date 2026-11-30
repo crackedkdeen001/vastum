@@ -208,7 +208,7 @@ Deploying to Render is covered in [`README.md`](./README.md#deploy-on-render).
   - Token lookup: `INVITE_INVALID` or `INVITE_EXPIRED`.
   - Accepting: single use, the full name is required if the invite has none, and the email can't already be taken.
 - `app/services/email/`:
-  - `sender.py`: `ResendSender`, async `httpx`, `Idempotency-Key` = outbox row id. 5xx, 409, 429 and network errors are retried, honouring `Retry-After`. 400, 401, 403, 404 and 422 are fatal. The API key is scrubbed from errors.
+  - `sender.py`: `ResendSender`, a thin adapter over the **official Resend Python SDK** (`resend.Emails.send_async`, with `idempotency_key` = outbox row id). It only translates the SDK's result or exception into sent / retry / fatal. 5xx, 409, 429 and network errors are retried, honouring `Retry-After`. 400, 401, 403, 404 and 422 are fatal. The API key is scrubbed from errors.
   - `backoff.py`: 30 s × 2ⁿ, half fixed and half random, capped at 1 h, at most 10 attempts.
   - `outbox.py`: claims due rows with `FOR UPDATE SKIP LOCKED`, recovers rows stuck in SENDING after 5 min, cancels email for invites that were accepted, revoked or expired, and wipes secrets.
   - `templates.py`: HTML and text email.
