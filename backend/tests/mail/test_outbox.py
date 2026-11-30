@@ -240,3 +240,52 @@ async def test_be_mail_08_failure_message_never_contains_the_token(client, db, a
 
     # Assert
     assert token not in (await _row(db, inv_id)).last_error
+
+
+# ---- regressions (Render logs: InvalidToken crashed the worker in a loop) ----
+
+async def test_regression_undecryptable_email_fails_cleanly_and_others_still_send(
+        client, db, admin_headers):
+    # Arrange: one queued invite encrypted with a key the server no longer has
+    from cryptography.fernet import Fernet
+    bad_id, _ = await invited_token(client, db, admin_headers, email="bad@example.com")
+    good_id, _ = await invited_token(client, db, admin_headers, email="good@example.com")
+    bad = await _row(db, bad_id)
+    bad.payload_encrypted = Fernet(Fernet.generate_key()).encrypt(b"lost").decode()
+    await db.flush()
+    sender = FakeSender(sent())
+
+    # Act
+    await process_due(db, sender, rng=RNG)
+
+    # Assert: no exception, the bad row is finished, the good one went out
+    bad = await _row(db, bad_id)
+    assert (bad.status, bad.payload_encrypted) == ("FAILED", None)
+    assert "re-send the invite" in bad.last_error.lower()
+    assert (await _row(db, good_id)).status == "SENT"
+    assert [m.to for m in sender.sent] == ["good@example.com"]
+
+
+async def test_regression_unexpected_error_on_one_row_is_retried_not_fatal(client, db,
+                                                                         admin_headers):
+    # Arrange
+    first_id, _ = await invited_token(client, db, admin_headers, email="a@example.com")
+    second_id, _ = await invited_token(client, db, admin_headers, email="b@example.com")
+
+    class Flaky(FakeSender):
+        async def send(self, message):
+            if message.to == "a@example.com":
+                raise RuntimeError("provider SDK blew up")
+            return await super().send(message)
+
+    now = datetime.now(UTC)
+
+    # Act
+    await process_due(db, Flaky(sent()), now=now, rng=RNG)
+
+    # Assert
+    first = await _row(db, first_id)
+    assert (first.status, first.attempts) == ("PENDING", 1)
+    assert first.next_attempt_at > now
+    assert "RuntimeError" in first.last_error
+    assert (await _row(db, second_id)).status == "SENT"
