@@ -1,8 +1,10 @@
-"""Email providers. ResendSender talks to the Resend HTTP API with async httpx."""
+"""Email providers. ResendSender sends through the official Resend Python SDK."""
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
 import httpx
+import resend
+from resend.exceptions import ResendError
 
 OutcomeKind = Literal["sent", "retry", "fatal", "not_configured"]
 
@@ -31,27 +33,27 @@ class EmailSender(Protocol):
 
 
 # 409: Resend is still processing a request with the same idempotency key.
+# 429: rate limited. 5xx (including the SDK's network/timeout errors): try again later.
 _RETRYABLE = {409, 429}
 
 
 class ResendSender:
+    """Sends through the official Resend SDK (async). It only translates the SDK's result
+    or exception into a SendOutcome for the outbox (BE-MAIL-02..05)."""
+
     def __init__(self, api_key: str, from_address: str,
                  base_url: str = "https://api.resend.com",
                  client: httpx.AsyncClient | None = None, timeout: float = 10.0):
         self._api_key = api_key
         self._from = from_address
-        self._url = base_url.rstrip("/") + "/emails"
-        self._client = client
-        self._timeout = timeout
+        self._base_url = base_url.rstrip("/")
+        # One shared connection pool for all sends; tests inject a mocked transport here.
+        self._http = resend.HTTPXClient(
+            timeout=int(timeout), client=client or httpx.AsyncClient(timeout=timeout))
 
     @property
     def configured(self) -> bool:
         return bool(self._api_key)
-
-    def _http(self) -> httpx.AsyncClient:
-        if self._client is None:
-            self._client = httpx.AsyncClient(timeout=self._timeout)
-        return self._client
 
     def _scrub(self, text: str) -> str:
         if self._api_key:
@@ -61,38 +63,31 @@ class ResendSender:
     async def send(self, message: EmailMessage) -> SendOutcome:
         if not self.configured:
             return SendOutcome("not_configured", error="RESEND_API_KEY not set")
+        # The SDK keeps its settings at module level; this process sends through one account.
+        resend.api_key = self._api_key
+        resend.api_url = self._base_url
+        resend.default_async_http_client = self._http
+        params: resend.Emails.SendParams = {
+            "from": self._from, "to": [message.to], "subject": message.subject,
+            "html": message.html, "text": message.text}
+        options: resend.Emails.SendOptions = {"idempotency_key": message.idempotency_key}
         try:
-            response = await self._http().post(
-                self._url,
-                json={"from": self._from, "to": [message.to], "subject": message.subject,
-                      "html": message.html, "text": message.text},
-                headers={"Authorization": f"Bearer {self._api_key}",
-                         "Idempotency-Key": message.idempotency_key},
-                timeout=self._timeout,
-            )
-        except httpx.TransportError as exc:  # includes timeouts and connection errors
-            return SendOutcome("retry", error=f"network error: {type(exc).__name__}")
-
-        if response.is_success:
-            return SendOutcome("sent", message_id=_json(response).get("id"))
-        error = self._scrub(f"{response.status_code} {_provider_message(response)}")
-        if response.status_code >= 500 or response.status_code in _RETRYABLE:
-            return SendOutcome("retry", error=error,
-                               retry_after=_retry_after(response.headers.get("retry-after")))
-        return SendOutcome("fatal", error=error)
+            response = await resend.Emails.send_async(params, options)
+        except ResendError as exc:
+            status = _status(exc.code)
+            error = self._scrub(f"{status or exc.error_type} {exc.message}")
+            if status >= 500 or status in _RETRYABLE:
+                return SendOutcome("retry", error=error,
+                                   retry_after=_retry_after((exc.headers or {}).get("retry-after")))
+            return SendOutcome("fatal", error=error)
+        return SendOutcome("sent", message_id=response.get("id"))
 
 
-def _json(response: httpx.Response) -> dict:
+def _status(code: str | int) -> int:
     try:
-        body = response.json()
-    except ValueError:
-        return {}
-    return body if isinstance(body, dict) else {}
-
-
-def _provider_message(response: httpx.Response) -> str:
-    body = _json(response)
-    return str(body.get("message") or body.get("name") or response.text or response.reason_phrase)
+        return int(code)
+    except (TypeError, ValueError):
+        return 500  # unknown failure: treat as temporary
 
 
 def _retry_after(value: str | None) -> float | None:

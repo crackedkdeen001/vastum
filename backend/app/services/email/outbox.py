@@ -13,7 +13,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
-from app.core.crypto import decrypt
+from app.core.crypto import DecryptionError, decrypt
 from app.models.facility import Facility
 from app.models.invite import EmailOutbox, Invitation
 from app.models.user import User
@@ -87,8 +87,29 @@ async def process_due(db: AsyncSession, sender: EmailSender, *, now: datetime | 
                          .values(status="SENDING", locked_at=now))
     await db.commit()
     for row_id in ids:
-        await _deliver(db, sender, row_id, now, rng)
+        try:
+            await _deliver(db, sender, row_id, now, rng)
+        except Exception as exc:  # one bad row must never stop the others
+            log.exception("email delivery crashed: outbox=%s", row_id)
+            await db.rollback()
+            await _retry_after_crash(db, row_id, now, rng, exc)
     return len(ids)
+
+
+async def _retry_after_crash(db: AsyncSession, row_id: uuid.UUID, now: datetime,
+                             rng: random.Random, exc: Exception) -> None:
+    """An unexpected error counts as a failed attempt and is retried with backoff."""
+    row = await db.get(EmailOutbox, row_id, populate_existing=True)
+    if row is None:
+        return
+    row.attempts += 1
+    row.last_error = f"unexpected {type(exc).__name__}"  # no message: it could echo secrets
+    if row.attempts >= MAX_ATTEMPTS:
+        _finish(row, "FAILED", now)
+    else:
+        row.status, row.locked_at = "PENDING", None
+        row.next_attempt_at = now + retry_delay(row.attempts, rng)
+    await db.commit()
 
 
 async def _deliver(db: AsyncSession, sender: EmailSender, row_id: uuid.UUID, now: datetime,
@@ -101,7 +122,16 @@ async def _deliver(db: AsyncSession, sender: EmailSender, row_id: uuid.UUID, now
         await db.commit()
         return
 
-    token = decrypt(row.payload_encrypted)
+    try:
+        token = decrypt(row.payload_encrypted)
+    except DecryptionError:
+        # Encrypted with a key this server no longer has: retrying cannot help.
+        row.last_error = ("The invite link could not be decrypted (the encryption key "
+                          "changed). Re-send the invite.")
+        _finish(row, "FAILED", now)
+        log.error("email failed: outbox=%s cannot be decrypted", row.id)
+        await db.commit()
+        return
     facility = await db.get(Facility, invitation.facility_id)
     inviter = await db.get(User, invitation.invited_by)
     subject, html, text = render_invite(
