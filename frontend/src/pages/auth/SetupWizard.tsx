@@ -10,6 +10,8 @@ import { Button } from '@/components/ui/Button'
 import { Input, Label } from '@/components/ui/Input'
 import { MicroLabel } from '@/components/ui/Typography'
 import { api } from '@/api/client'
+import { departmentsApi } from '@/api/departments'
+import { itemsApi, ITEM_CATEGORIES, type ItemCategory } from '@/api/items'
 
 // ─── Step progress bar ────────────────────────────────────────────────────────
 
@@ -52,7 +54,7 @@ function DepartmentsStep({ onNext }: { onNext: () => void }) {
   const onSubmit = async (values: DeptValues) => {
     const filled = values.departments.map(d => d.name.trim()).filter(Boolean)
     if (filled.length > 0) {
-      await api.post('/setup/departments', { departments: filled }).catch(() => {})
+      await Promise.allSettled(filled.map(name => departmentsApi.create({ name })))
     }
     onNext()
   }
@@ -106,8 +108,14 @@ function DepartmentsStep({ onNext }: { onNext: () => void }) {
 
 // ─── Step 2: Inventory items ──────────────────────────────────────────────────
 
+const CATEGORY_OPTIONS = ITEM_CATEGORIES
+
 const itemSchema = z.object({
-  items: z.array(z.object({ name: z.string(), unit: z.string() })),
+  items: z.array(z.object({
+    name:     z.string(),
+    category: z.enum(['drug', 'consumable', 'reagent', 'equipment', 'other'] as const),
+    unit:     z.string(),
+  })),
 })
 
 type ItemValues = z.infer<typeof itemSchema>
@@ -115,14 +123,20 @@ type ItemValues = z.infer<typeof itemSchema>
 function ItemsStep({ onNext }: { onNext: () => void }) {
   const { control, register, handleSubmit } = useForm<ItemValues>({
     resolver: zodResolver(itemSchema),
-    defaultValues: { items: [{ name: '', unit: '' }] },
+    defaultValues: { items: [{ name: '', category: 'drug', unit: '' }] },
   })
   const { fields, append, remove } = useFieldArray({ control, name: 'items' })
 
   const onSubmit = async (values: ItemValues) => {
     const filled = values.items.filter(it => it.name.trim())
     if (filled.length > 0) {
-      await api.post('/setup/items', { items: filled }).catch(() => {})
+      await Promise.allSettled(
+        filled.map(it => itemsApi.create({
+          name:      it.name.trim(),
+          category:  it.category as ItemCategory,
+          base_unit: it.unit.trim() || 'unit',
+        }))
+      )
     }
     onNext()
   }
@@ -135,8 +149,9 @@ function ItemsStep({ onNext }: { onNext: () => void }) {
       </div>
 
       <div className="space-y-2">
-        <div className="grid grid-cols-[1fr_6rem] gap-2 px-0.5">
+        <div className="grid grid-cols-[1fr_auto_5rem] gap-2 px-0.5">
           <Label>Item name</Label>
+          <Label>Category</Label>
           <Label>Unit</Label>
         </div>
         {fields.map((field, i) => (
@@ -146,10 +161,18 @@ function ItemsStep({ onNext }: { onNext: () => void }) {
               {...register(`items.${i}.name`)}
               className="flex-1"
             />
+            <select
+              {...register(`items.${i}.category`)}
+              className="rounded-xl border border-border bg-surface px-3 py-2 text-sm text-ink transition-colors focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent/20"
+            >
+              {CATEGORY_OPTIONS.map(c => (
+                <option key={c.value} value={c.value}>{c.label}</option>
+              ))}
+            </select>
             <Input
               placeholder="tabs"
               {...register(`items.${i}.unit`)}
-              className="w-24"
+              className="w-20"
             />
             {fields.length > 1 && (
               <button
@@ -167,7 +190,7 @@ function ItemsStep({ onNext }: { onNext: () => void }) {
           type="button"
           variant="ghost"
           size="sm"
-          onClick={() => append({ name: '', unit: '' })}
+          onClick={() => append({ name: '', category: 'drug', unit: '' })}
           className="mt-1"
         >
           <Plus className="mr-1 h-4 w-4" strokeWidth={1.5} />

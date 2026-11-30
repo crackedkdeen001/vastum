@@ -68,6 +68,39 @@ function getRefreshPromise(): Promise<string | null> {
 
 type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 
+async function uploadRequest<T>(path: string, formData: FormData, signal?: AbortSignal): Promise<T> {
+  if (!navigator.onLine) throw new OfflineError()
+
+  const url = `${BASE_URL}${path}`
+  const { accessToken } = useAuthStore.getState()
+
+  const makeHeaders = (token: string | null) => {
+    const h: Record<string, string> = {}
+    if (token) h['Authorization'] = `Bearer ${token}`
+    return h
+  }
+
+  const res = await fetch(url, { method: 'POST', headers: makeHeaders(accessToken), body: formData, signal })
+
+  if (res.status === 401) {
+    const newToken = await getRefreshPromise()
+    if (!newToken) throw new ApiError(401, 'Session expired')
+    const retryRes = await fetch(url, { method: 'POST', headers: makeHeaders(newToken), body: formData, signal })
+    if (!retryRes.ok) {
+      const errorData = await retryRes.json().catch(() => null)
+      throw new ApiError(retryRes.status, `HTTP ${retryRes.status}`, errorData)
+    }
+    return parseResponse<T>(retryRes)
+  }
+
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => null)
+    throw new ApiError(res.status, `HTTP ${res.status}`, errorData)
+  }
+
+  return parseResponse<T>(res)
+}
+
 interface RequestOptions {
   method?: Method
   body?: unknown
@@ -161,4 +194,8 @@ export const api = {
     post: <T>(path: string, body?: unknown) =>
       request<T>(path, { method: 'POST', body, skipAuth: true }),
   },
+
+  // For multipart file uploads (Content-Type set by browser for correct boundary)
+  upload: <T>(path: string, formData: FormData, signal?: AbortSignal) =>
+    uploadRequest<T>(path, formData, signal),
 }
