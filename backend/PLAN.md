@@ -21,7 +21,7 @@ _Last updated: 2026-11-29_
 | 8 | Direct database link (PostgreSQL / MySQL, scheduled sync) | BE-DM-13/14 · BE-IMP-07…13 · BE-API-32…36 · BE-AC-09…11 | ✅ Done (branch `backend/phase-8`, not committed) |
 | 9 | Acceptance pass | BE-AC-01…11 | ⬜ To do |
 
-**Tests:** 511 passing (Phases 0–3, 7 and 8). See [Test layout](#test-layout).
+**Tests:** 478 passing (Phases 0–3, 7 and 8). See [Test layout](#test-layout).
 
 ---
 
@@ -34,7 +34,7 @@ _Last updated: 2026-11-29_
 | Hosting | Backend and database on **Render, free tier**, via the `render.yaml` Blueprint. Frontend on **Vercel**, with CORS wiring to be finished later |
 | LLM | **Gemini free tier** writes recommendation titles and explanations only, with a template fallback (BE-AI-06) |
 | Seed data | Placeholder DA-SYN parameter files until the analyst delivers `item_parameters.csv` / `region_drivers.csv`, which then replace them with no code change |
-| Invite flow | Invite by email through **Resend**. `POST /users/invite` returns an empty 200 with a `Location` header. The link opens `{FRONTEND_URL}/invite/accept?token=…`. Pending invites live in an `invitation` table, and the user row is created on accept. Emails go through a transactional outbox with retries and backoff (BE-MAIL). This replaces the earlier temporary-password flow |
+| Invite flow | **Invite by link (current):** the admin enters an email and role (logger or viewer), and gets back a single-use sign-up link. The frontend writes the message and opens the admin's mail app (`mailto`). Vastum sends no email. *(Earlier: invite by email through **Resend**. `POST /users/invite` returns an empty 200 with a `Location` header. The link opens `{FRONTEND_URL}/invite/accept?token=…`. Pending invites live in an `invitation` table, and the user row is created on accept. Emails go through a transactional outbox with retries and backoff (BE-MAIL). This replaced the earlier temporary-password flow, and was itself replaced by invite links.)* |
 | Count adjustments | Item-level counts allowed without `batch_id`: a shortfall comes off batches in FEFO order (split with a shared `group_id`), a surplus goes to the newest batch, and each one is written to the application log. Zero-difference counts are stored with quantity 0. Recorded in BE-RULE-02 / BE-DM-07 |
 | DB link in MVP | Direct read-only PostgreSQL/MySQL link is MVP (PRD F7 updated) |
 | Alerts | The `alert` table is MVP for `CONNECTION_FAILING` (BE-IMP-12) and `STOCK_CONFLICT` (BE-RULE-07), with a `connection_id` field. The other alert types and the alerts screen stay Post-MVP. Recorded in BE-DM-11 |
@@ -59,7 +59,6 @@ Tests are grouped by category. Run one group with `uv run pytest tests/<group>`.
 | `tests/auth/` | Register, login, refresh, `/me`, token rules, password policy (BE-AUTH, BE-API-01…04), and invites: invite, preview, accept, status (BE-API-05/05a–c) | 63 |
 | `tests/catalogue/` | Departments, items, suppliers: CRUD, soft delete, versions / `STALE_VERSION`, tenancy, permissions (BE-API-06…08) | 54 |
 | `tests/ledger/` | Stock events and rules: stock in, usage/waste, count adjust, transfer, reversal, idempotency, the events and stock APIs, immutability, the import balance cache, regressions (BE-RULE, BE-API-10…15) | 110 |
-| `tests/mail/` | Outgoing email: outbox worker, Resend client against a mocked API, backoff schedule (BE-MAIL) | 34 |
 | `tests/sync/` | Offline sync: push, pull and cursor paging, late events and conflicts, clock skew (BE-SYNC, BE-RULE-07, BE-AC-04) | 36 |
 | `tests/alerts/` | Admin alert list and mark-as-read (BE-API-37/38) | 5 |
 | `tests/connections/` | Database link: PostgreSQL adapter (real `source_db`), MySQL adapter (fake driver), API, syncs, failures and recovery, secrets never exposed, CLI (BE-IMP-07…13, BE-AC-09…11) | 50 |
@@ -246,6 +245,18 @@ Deploying to Render is covered in [`README.md`](./README.md#deploy-on-render).
 **Open:**
 - No Resend domain is verified yet. Until there is one, `onboarding@resend.dev` only delivers to the Resend account owner's address.
 - The frontend needs the `/invite/accept?token=…` page.
+
+## Invite links (replaces Phase 2b email sending) ✅
+
+- `POST /users/invite` `{email, role: logger | viewer, full_name?}` → **201** with the invite, its `link` (`{FRONTEND_URL}/invite/accept?token=…`) and a recipient-only `mailto` (`mailto:<invitee>`). The frontend writes the subject and body, appends them to `mailto`, and opens the admin's mail app.
+- Admins are not invited. Promoting someone to admin will come with user management.
+- **Unchanged:** the invitation table (hashed token, 7-day single-use link, re-invite revokes the old one), `GET /auth/invites/{token}`, `POST /auth/accept-invite`, and token redaction in access logs.
+- **Removed:**
+  - the email outbox (migration `0007` drops `email_outbox`), its worker and scheduler job;
+  - the Resend sender and the `resend` dependency, the backoff module, the email template;
+  - the `tests/mail/` folder;
+  - the `RESEND_API_KEY`, `RESEND_BASE_URL` and `EMAIL_FROM` settings.
+- **Password reset:** none for now; planned separately.
 
 ## Phase 3: Offline sync ✅
 
@@ -461,6 +472,5 @@ Built ahead of Phases 4–6 because it only needs the ledger.
 - **Postgres versions:** local is 18, while Render and Docker use 16. Run the suite against 16 before deploying.
 - **Blueprint not yet deployed:** the first Render deploy is still unverified. Secrets to set in the dashboard: `CORS_ORIGINS`, `GEMINI_API_KEY`, `DASHBOARD_EMBED_URL`, `ANALYST_DB_PASSWORD`, `CONNECTION_ENCRYPTION_KEY`.
 - **No CI yet:** tests run locally only. Optional: a GitHub Actions workflow with a Postgres service.
-- **Resend:** no verified sending domain yet, so invites only reach the Resend account owner until one is added. Invites queue safely if `RESEND_API_KEY` is missing.
 - **SSRF (open, deferred):** the database link connects to any host an admin enters, including internal addresses and Vastum's own database server. Add an address guard (refuse internal addresses after DNS resolution; always refuse Vastum's own database) before real hospitals use it.
 - **Inputs from the data analyst:** DA-MOD forecast settings (Phase 6), DA-SYN parameter files (Phase 5, placeholders until then), and the dashboard embed URL (Phase 4).

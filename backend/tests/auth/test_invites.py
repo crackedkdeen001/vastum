@@ -1,21 +1,25 @@
 """BE-API-05, 05a, 05b, 05c and BE-DM-15: invite by email, preview, accept, status."""
 import hashlib
+import uuid
 from datetime import UTC, datetime, timedelta
+from urllib.parse import urlparse
 
+import pytest
 from sqlalchemy import func, select
 
-from app.models.invite import EmailOutbox, Invitation
+from app.models.invite import Invitation
 from app.models.user import User
 from tests.support.factories import make_user
-from tests.support.invite_helpers import get_invitation, invitation_id, invite, invited_token
+from tests.support.invite_helpers import get_invitation, invite, invited_token, token_from_link
 
 ACCEPT = "/api/v1/auth/accept-invite"
 
 
-# ---- POST /users/invite (BE-API-05) ----------------------------------------
+# ---- POST /users/invite (BE-API-05): link + mailto back to the admin ---------
 
-async def test_be_api_05_invite_returns_empty_200_with_location(client, app, db, admin_headers,
-                                                                facility, admin):
+async def test_be_api_05_invite_returns_the_sign_up_link_for_the_admin(client, db,
+                                                                       admin_headers,
+                                                                       facility, admin):
     # Arrange
     payload = {"email": "Nurse@Example.com", "role": "logger", "full_name": "Ngozi Nurse"}
 
@@ -23,38 +27,46 @@ async def test_be_api_05_invite_returns_empty_200_with_location(client, app, db,
     response = await client.post("/api/v1/users/invite", json=payload, headers=admin_headers)
 
     # Assert
-    assert response.status_code == 200
-    assert response.content == b""
-    inv_id = invitation_id(response)
-    assert response.headers["location"] == f"/api/v1/users/invites/{inv_id}"
-    inv = await db.get(Invitation, inv_id)
-    assert (inv.email, inv.role, inv.full_name) == ("nurse@example.com", "logger", "Ngozi Nurse")
-    assert (inv.facility_id, inv.invited_by) == (facility.id, admin.id)
-    outbox = await db.scalar(select(EmailOutbox).where(EmailOutbox.invitation_id == inv_id))
-    assert (outbox.status, outbox.to_email, outbox.attempts) == ("PENDING", "nurse@example.com", 0)
-    assert app.state.triggered == [outbox.id]  # BE-MAIL-01: background attempt kicked off
+    assert response.status_code == 201
+    body = response.json()
+    # Only the invite and its link: the frontend writes the message and opens mailto.
+    assert set(body) == {"id", "email", "mailto", "role", "full_name", "expires_at", "link"}
+    assert (body["email"], body["role"]) == ("nurse@example.com", "logger")
+    assert body["link"].startswith("http://localhost:5173/invite/accept?token=")
+    token = token_from_link(body["link"])
+    inv = await db.get(Invitation, uuid.UUID(body["id"]))
+    assert inv.token_hash == hashlib.sha256(token.encode()).hexdigest()  # only the hash stored
+    assert (inv.facility_id, inv.invited_by, inv.full_name) == (facility.id, admin.id,
+                                                                "Ngozi Nurse")
+    assert datetime.fromisoformat(body["expires_at"]) == inv.expires_at
 
 
-async def test_be_dm_15_only_a_hash_of_the_token_is_stored(client, db, admin_headers):
-    # Arrange / Act
-    inv_id, token = await invited_token(client, db, admin_headers)
-
-    # Assert
-    inv = await db.get(Invitation, inv_id)
-    assert inv.token_hash == hashlib.sha256(token.encode()).hexdigest()
-    outbox = await db.scalar(select(EmailOutbox).where(EmailOutbox.invitation_id == inv_id))
-    assert token not in outbox.payload_encrypted  # encrypted at rest
-    assert len(token) >= 40
-
-
-async def test_be_api_05_invite_expires_after_7_days(client, db, admin_headers):
-    # Arrange / Act
-    inv_id, _ = await invited_token(client, db, admin_headers)
+async def test_be_api_05_mailto_is_the_recipient_only(client, admin_headers):
+    # Arrange / Act: the frontend writes the subject and body and appends them
+    body = (await invite(client, admin_headers, email="Ngozi.O+ward3@Example.com")).json()
 
     # Assert
-    inv = await db.get(Invitation, inv_id)
-    lifetime = inv.expires_at - datetime.now(UTC)
-    assert timedelta(days=6, hours=23) < lifetime <= timedelta(days=7)
+    assert body["email"] == "ngozi.o+ward3@example.com"
+    assert body["mailto"] == "mailto:ngozi.o%2Bward3@example.com"
+    assert urlparse(body["mailto"]).query == ""
+
+
+@pytest.mark.parametrize("role", ["logger", "viewer"])
+async def test_be_api_05_loggers_and_viewers_can_be_invited(client, admin_headers, role):
+    # Arrange / Act
+    response = await invite(client, admin_headers, role=role)
+
+    # Assert
+    assert response.status_code == 201
+    assert response.json()["role"] == role
+
+
+async def test_be_api_05_admins_cannot_be_invited(client, admin_headers):
+    # Arrange / Act
+    response = await invite(client, admin_headers, role="admin")
+
+    # Assert
+    assert response.status_code == 422
 
 
 async def test_be_api_05_logger_and_viewer_cannot_invite(client, logger_headers, viewer_headers):
@@ -87,8 +99,7 @@ async def test_be_api_05_pending_invite_at_another_facility_is_rejected(client, 
     assert response.status_code == 409
 
 
-async def test_be_api_05_reinvite_revokes_old_link_and_cancels_its_email(client, db,
-                                                                         admin_headers):
+async def test_be_api_05_reinvite_revokes_the_old_link(client, db, admin_headers):
     # Arrange
     old_id, old_token = await invited_token(client, db, admin_headers)
 
@@ -96,22 +107,20 @@ async def test_be_api_05_reinvite_revokes_old_link_and_cancels_its_email(client,
     new_id, new_token = await invited_token(client, db, admin_headers)
 
     # Assert
-    assert new_id != old_id
+    assert new_id != old_id and new_token != old_token
     assert (await get_invitation(db, old_id)).revoked_at is not None
-    old_mail = await db.scalar(select(EmailOutbox).where(EmailOutbox.invitation_id == old_id))
-    assert old_mail.status == "CANCELLED"
-    assert old_mail.payload_encrypted is None
     old_preview = await client.get(f"/api/v1/auth/invites/{old_token}")
     assert old_preview.json()["error"]["code"] == "INVITE_INVALID"
     assert (await client.get(f"/api/v1/auth/invites/{new_token}")).status_code == 200
 
 
-async def test_be_api_05_invite_with_unknown_role_is_422(client, admin_headers):
+async def test_be_api_05_invite_expires_after_7_days(client, db, admin_headers):
     # Arrange / Act
-    response = await invite(client, admin_headers, role="superuser")
+    inv_id, _ = await invited_token(client, db, admin_headers)
 
     # Assert
-    assert response.status_code == 422
+    lifetime = (await db.get(Invitation, inv_id)).expires_at - datetime.now(UTC)
+    assert timedelta(days=6, hours=23) < lifetime <= timedelta(days=7)
 
 
 # ---- GET /auth/invites/{token} (BE-API-05a) --------------------------------
@@ -244,7 +253,7 @@ async def test_be_api_05b_short_password_is_rejected(client, db, admin_headers):
     assert response.status_code == 422
 
 
-async def test_be_api_05b_accept_cancels_unsent_email(client, db, admin_headers):
+async def test_be_api_05b_accept_marks_the_invitation_used(client, db, admin_headers):
     # Arrange
     inv_id, token = await invited_token(client, db, admin_headers, full_name="N")
 
@@ -252,9 +261,7 @@ async def test_be_api_05b_accept_cancels_unsent_email(client, db, admin_headers)
     await client.post(ACCEPT, json={"token": token, "password": "Nurse-passw0rd"})
 
     # Assert
-    mail = await db.scalar(select(EmailOutbox).where(EmailOutbox.invitation_id == inv_id))
-    await db.refresh(mail)
-    assert (mail.status, mail.payload_encrypted) == ("CANCELLED", None)
+    assert (await get_invitation(db, inv_id)).accepted_at is not None
 
 
 async def test_be_api_05b_email_registered_meanwhile_is_rejected(client, db, admin_headers,
@@ -272,7 +279,7 @@ async def test_be_api_05b_email_registered_meanwhile_is_rejected(client, db, adm
 
 # ---- GET /users/invites/{id} (BE-API-05c) ----------------------------------
 
-async def test_be_api_05c_admin_sees_invite_and_delivery_status(client, db, admin_headers):
+async def test_be_api_05c_admin_sees_invite_status(client, db, admin_headers):
     # Arrange
     inv_id, token = await invited_token(client, db, admin_headers)
 
@@ -284,9 +291,8 @@ async def test_be_api_05c_admin_sees_invite_and_delivery_status(client, db, admi
     body = response.json()
     assert (body["status"], body["email"], body["role"]) == ("PENDING", "nurse@example.com",
                                                              "logger")
-    assert body["delivery"]["status"] == "PENDING"
-    assert body["delivery"]["attempts"] == 0
-    assert token not in response.text  # BE-MAIL-08
+    assert "delivery" not in body
+    assert token not in response.text  # the link is only ever shown at invite time
 
 
 async def test_be_api_05c_status_reflects_accept_expiry_and_revocation(client, db,

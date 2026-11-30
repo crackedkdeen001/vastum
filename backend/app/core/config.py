@@ -37,10 +37,7 @@ class Settings(BaseSettings):
     analyst_db_password: str = ""
     connection_encryption_key: str = ""
     db_link_timeout_seconds: float = 10.0
-    # Outgoing email (BE-MAIL). Without an API key invites queue until it is set.
-    resend_api_key: str = ""
-    resend_base_url: str = "https://api.resend.com"
-    email_from: str = "Vastum <onboarding@resend.dev>"
+    # Invite links point here: {FRONTEND_URL}/invite/accept?token=... (BE-API-05)
     frontend_url: str = "http://localhost:5173"
     invite_ttl_hours: int = 168
     # Fernet key for secrets at rest (invite link tokens in the outbox). If unset, one

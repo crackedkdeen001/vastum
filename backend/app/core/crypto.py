@@ -61,16 +61,3 @@ def encrypt_connection_secret(plaintext: str) -> str:
 
 def decrypt_connection_secret(ciphertext: str) -> str:
     return _connection_cipher().decrypt(ciphertext)
-
-
-@lru_cache
-def _cipher() -> Cipher:
-    return make_cipher(get_settings())
-
-
-def encrypt(plaintext: str) -> str:
-    return _cipher().encrypt(plaintext)
-
-
-def decrypt(ciphertext: str) -> str:
-    return _cipher().decrypt(ciphertext)

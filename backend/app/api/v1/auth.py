@@ -2,7 +2,7 @@
 import uuid
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,8 +24,8 @@ from app.models.user import User
 from app.schemas.auth import (
     AcceptInviteIn,
     AccessTokenOut,
-    DeliveryOut,
     FacilityOut,
+    InviteCreatedOut,
     InviteIn,
     InvitePreviewOut,
     InviteStatusOut,
@@ -37,8 +37,13 @@ from app.schemas.auth import (
     RegisterOut,
     UserOut,
 )
-from app.services.email.dispatch import get_outbox_trigger
-from app.services.invites import accept_invite, create_invite, find_by_token, latest_delivery
+from app.services.invites import (
+    accept_invite,
+    create_invite,
+    find_by_token,
+    invite_link,
+    invite_mailto,
+)
 
 router = APIRouter()
 
@@ -104,17 +109,18 @@ async def me(user: User = AnyRole, db: AsyncSession = Depends(get_db)):
                  facility=FacilityOut.model_validate(facility))
 
 
-@router.post("/users/invite", status_code=200, tags=["users"],
-             response_class=Response, responses={200: {"description": "Invite queued"}})
-async def invite(body: InviteIn, admin: User = AdminOnly, db: AsyncSession = Depends(get_db),
-                 trigger=Depends(get_outbox_trigger)):
-    """BE-API-05: empty 200; the email is sent in the background (BE-MAIL)."""
-    invitation, outbox = await create_invite(db, admin, email=body.email, role=body.role,
-                                             full_name=body.full_name)
+@router.post("/users/invite", status_code=201, response_model=InviteCreatedOut,
+             tags=["users"])
+async def invite(body: InviteIn, admin: User = AdminOnly, db: AsyncSession = Depends(get_db)):
+    """BE-API-05: the sign-up link comes back to the admin, who sends it themselves (the
+    frontend writes the message and opens the admin's mail app). Vastum sends no email."""
+    invitation, token = await create_invite(db, admin, email=body.email, role=body.role,
+                                            full_name=body.full_name)
     await db.commit()
-    trigger(outbox.id)  # BE-MAIL-01: first attempt right after the response
-    return Response(status_code=200,
-                    headers={"Location": f"/api/v1/users/invites/{invitation.id}"})
+    return InviteCreatedOut(
+        id=invitation.id, email=invitation.email, mailto=invite_mailto(invitation.email),
+        role=invitation.role, full_name=invitation.full_name,
+        expires_at=invitation.expires_at, link=invite_link(token))
 
 
 @router.get("/auth/invites/{token}", response_model=InvitePreviewOut, tags=["auth"])
@@ -142,14 +148,12 @@ async def accept(body: AcceptInviteIn, db: AsyncSession = Depends(get_db)):
 @router.get("/users/invites/{invitation_id}", response_model=InviteStatusOut, tags=["users"])
 async def invite_status(invitation_id: uuid.UUID, admin: User = AdminOnly,
                         db: AsyncSession = Depends(get_db)):
-    """BE-API-05c: invite state plus delivery state. Never includes the link or token."""
+    """BE-API-05c: invite state. Never includes the link or token."""
     invitation = await db.get(Invitation, invitation_id)
     if invitation is None or invitation.facility_id != admin.facility_id:
         raise AppError("NOT_FOUND", "Invite not found", status=404)
-    delivery = await latest_delivery(db, invitation.id)
     return InviteStatusOut(
         id=invitation.id, email=invitation.email, role=invitation.role,
         full_name=invitation.full_name, status=invitation.status_at(datetime.now(UTC)),
         expires_at=invitation.expires_at, created_at=invitation.created_at,
-        accepted_at=invitation.accepted_at, invited_by=invitation.invited_by,
-        delivery=DeliveryOut.model_validate(delivery) if delivery else None)
+        accepted_at=invitation.accepted_at, invited_by=invitation.invited_by)

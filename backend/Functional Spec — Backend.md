@@ -52,7 +52,7 @@ All tables have id (UUID), created\_at and updated\_at unless stated. Required f
 | ID | Entity | Fields |
 | --- | --- | --- |
 | BE-DM-15 | invitation | facility\_id\*, email\* (lower-case), role\*, full\_name, token\_hash\* (SHA-256 of the link token; the raw token is never stored here), expires\_at\* (default 7 days), invited\_by\* (user), accepted\_at, accepted\_user\_id, revoked\_at. At most one pending (not accepted, not revoked) invitation per email. The user row is created only when the invite is accepted |
-| BE-DM-16 | email\_outbox | facility\_id\*, kind\* (INVITE), to\_email\*, invitation\_id, payload\_encrypted (the link token, encrypted with a server key; wiped once SENT, FAILED or CANCELLED), status\* (PENDING, SENDING, SENT, FAILED, CANCELLED), attempts\*, next\_attempt\_at\*, locked\_at, last\_error, provider\_message\_id, sent\_at |
+| BE-DM-16 | email\_outbox | Removed: Vastum no longer sends email (invites are sent by the admin via mailto, BE-API-05) |
 
 stock\_event.source also takes DB\_SYNC for rows brought in by a db\_connection.
 
@@ -79,7 +79,7 @@ stock\_event.source also takes DB\_SYNC for rows brought in by a db\_connection.
 | --- | --- |
 | BE-AUTH-01 | Email + password login returns a short-lived access token (15 min) and a long-lived refresh token (30 days). Passwords are hashed with a slow, salted algorithm. Password policy, applied wherever a password is set (register, accept-invite) but never on login: at least 8 characters (max 128) with at least one uppercase letter, one lowercase letter, one number and one special character (any character that is not a letter or digit, including spaces). A weak password returns VALIDATION\_ERROR on field password with a message listing what is missing |
 | BE-AUTH-02 | Refresh tokens let an offline device keep its session; the client refreshes on reconnect before pushing events |
-| BE-AUTH-03 | The first user to register creates the facility and becomes admin. Admins invite others by email with a role |
+| BE-AUTH-03 | The first user to register creates the facility and becomes admin. Admins invite loggers and viewers by a single-use sign-up link that they send themselves (BE-API-05) |
 | BE-AUTH-04 | Events logged offline keep the user\_id of whoever was signed in when they were logged, even if the token expired before sync. The client refreshes its token before pushing (BE-AUTH-02), keeps a separate outbox per signed-in user and blocks sign-out while events are pending (FE-AUTH-03), so events are recorded against the authenticated pushing user. A deactivated user cannot push (UNAUTHORISED) until an admin reactivates them |
 
 **Permission matrix:**
@@ -107,10 +107,10 @@ All paths are under /api/v1. All endpoints except auth require a bearer access t
 | BE-API-02 | POST /auth/login | email, password | user, access\_token, refresh\_token | Public |
 | BE-API-03 | POST /auth/refresh | refresh\_token | access\_token | Public |
 | BE-API-04 | GET /me | — | user with role and facility | All |
-| BE-API-05 | POST /users/invite | email, role, full\_name (optional) | Empty 200 with a Location header pointing at the invitation (BE-API-05c). The invite email is queued and sent in the background (BE-MAIL); the request never waits for the email provider. 409 if the email already belongs to a user or has a pending invite at another facility. Re-inviting a pending email at the same facility revokes the old link and sends a new one (this is also the recovery path after a failed delivery) | Admin |
+| BE-API-05 | POST /users/invite | email, role (logger or viewer; admins are not invited), full\_name (optional) | 201: id, email (the invitee), mailto (the recipient-only mailto: URI), role, full\_name, expires\_at and link (the single-use sign-up link). Vastum does not send email: the frontend writes the subject and body, appends them to mailto and opens the admin's own mail app to send it. The link is only shown here; re-inviting a pending email at the same facility revokes the old link and returns a new one. 409 if the email already belongs to a user or has a pending invite at another facility | Admin |
 | BE-API-05a | GET /auth/invites/{token} | — | email, role, full\_name, facility\_name, expires\_at for the accept page. INVITE\_INVALID (unknown, used or revoked) or INVITE\_EXPIRED | Public |
 | BE-API-05b | POST /auth/accept-invite | token, password, full\_name (required if the invite has none) | user, access\_token, refresh\_token. Creates the user with the invited role in the inviting facility; the link is single-use | Public |
-| BE-API-05c | GET /users/invites/{id} | — | invitation (email, role, status PENDING / ACCEPTED / EXPIRED / REVOKED, expires\_at) plus delivery (status, attempts, last\_error, next\_attempt\_at, sent\_at) | Admin |
+| BE-API-05c | GET /users/invites/{id} | — | invitation: email, role, status (PENDING / ACCEPTED / EXPIRED / REVOKED), expires\_at. Never includes the link or token | Admin |
 | BE-API-06 | GET, POST /departments; PATCH /departments/{id} | name, is\_active | department | GET all; write Admin |
 | BE-API-07 | GET, POST /items; PATCH /items/{id} | item fields (BE-DM-04); GET supports ?search=&category= | item | GET all; write Admin |
 | BE-API-08 | GET, POST /suppliers; PATCH /suppliers/{id} | name, phone | supplier | GET all; write Admin |
@@ -158,20 +158,9 @@ All paths are under /api/v1. All endpoints except auth require a bearer access t
 
 **Error codes:** VALIDATION\_ERROR, UNAUTHORISED, FORBIDDEN, NOT\_FOUND, INSUFFICIENT\_STOCK, EXPIRY\_REQUIRED, REASON\_REQUIRED, INVALID\_REFERENCE, ALREADY\_REVERSED, REVERSAL\_WINDOW\_CLOSED, IMPORT\_MAPPING\_INVALID, CONNECTION\_FAILED, NOT\_READ\_ONLY, INVITE\_INVALID, INVITE\_EXPIRED.
 
-## BE-MAIL. Outgoing email (invites)
+## BE-MAIL. Outgoing email
 
-Emails are sent through Resend. They go through a transactional outbox: the email\_outbox row is written in the same transaction as the invitation, so an invite can never be lost between "saved" and "sent", and the API never waits for the provider.
-
-| ID | Rule |
-| --- | --- |
-| BE-MAIL-01 | After the invite request commits, one delivery attempt starts in the background. A worker also runs every 30 seconds and on startup, and claims due rows with FOR UPDATE SKIP LOCKED so two workers never send the same email |
-| BE-MAIL-02 | Every request to Resend carries Idempotency-Key = the outbox row id, so a retry after a lost response does not send a second email |
-| BE-MAIL-03 | Network errors, timeouts, HTTP 5xx and 429 are retried with exponential backoff: 30 s × 2^(attempt − 1), capped at 1 hour, with jitter (half fixed, half random). A 429 Retry-After header is honoured. At most 10 attempts, then FAILED |
-| BE-MAIL-04 | HTTP 400, 401, 403, 404 and 422 (bad key, unverified sender, invalid recipient) are not retried: the row becomes FAILED with the provider's message in last\_error |
-| BE-MAIL-05 | If RESEND\_API\_KEY is not set, the worker leaves rows untouched: they stay PENDING and due, no attempts are used, and a warning is logged once. Any instance that has a key can still send them, and queued invites go out automatically once the key is configured |
-| BE-MAIL-06 | A row left in SENDING for more than 5 minutes (crash, restart, free-tier sleep) is put back to PENDING |
-| BE-MAIL-07 | An outbox row whose invitation has been accepted, revoked or has expired is CANCELLED instead of sent |
-| BE-MAIL-08 | Link tokens and invite links are never logged or returned by any admin endpoint. The /auth/invites/{token} path is redacted in access logs |
+Removed. Vastum does not send email: invite links are returned to the admin, who sends them from their own mail app (BE-API-05). Invite tokens are still never logged (the /auth/invites/{token} path is redacted in access logs). Password reset is planned separately.
 
 ## BE-SYNC. Sync protocol
 

@@ -1,10 +1,8 @@
-"""Helpers for invite tests: send an invite and read the link token the email would carry."""
+"""Helpers for invite tests: the admin gets the sign-up link back and sends it themselves."""
 import uuid
+from urllib.parse import parse_qs, urlparse
 
-from sqlalchemy import select
-
-from app.core.crypto import decrypt
-from app.models.invite import EmailOutbox, Invitation
+from app.models.invite import Invitation
 
 
 async def invite(client, headers, email="nurse@example.com", role="logger", **extra):
@@ -12,22 +10,15 @@ async def invite(client, headers, email="nurse@example.com", role="logger", **ex
                              json={"email": email, "role": role, **extra}, headers=headers)
 
 
-def invitation_id(response) -> uuid.UUID:
-    return uuid.UUID(response.headers["location"].rsplit("/", 1)[1])
-
-
-async def link_token(db, inv_id: uuid.UUID) -> str:
-    """The raw token inside the queued email (what the invitee would click)."""
-    row = await db.scalar(select(EmailOutbox).where(EmailOutbox.invitation_id == inv_id)
-                          .order_by(EmailOutbox.created_at.desc()))
-    return decrypt(row.payload_encrypted)
+def token_from_link(link: str) -> str:
+    return parse_qs(urlparse(link).query)["token"][0]
 
 
 async def invited_token(client, db, headers, **kwargs) -> tuple[uuid.UUID, str]:
     response = await invite(client, headers, **kwargs)
-    assert response.status_code == 200, response.text
-    inv_id = invitation_id(response)
-    return inv_id, await link_token(db, inv_id)
+    assert response.status_code == 201, response.text
+    body = response.json()
+    return uuid.UUID(body["id"]), token_from_link(body["link"])
 
 
 async def get_invitation(db, inv_id) -> Invitation:

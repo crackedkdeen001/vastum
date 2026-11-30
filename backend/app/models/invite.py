@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import ClassVar
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import DateTime, ForeignKey, String
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -34,22 +34,3 @@ class Invitation(IdMixin, TimestampMixin, FacilityMixin, Base):
         if self.expires_at <= now:
             return "EXPIRED"
         return "PENDING"
-
-
-class EmailOutbox(IdMixin, TimestampMixin, FacilityMixin, Base):
-    """BE-DM-16. Transactional outbox for outgoing email (BE-MAIL)."""
-    __tablename__ = "email_outbox"
-    __mapper_args__: ClassVar[dict] = {"eager_defaults": True}
-
-    kind: Mapped[str] = mapped_column(String(16), default="INVITE")
-    to_email: Mapped[str] = mapped_column(String(320))
-    invitation_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True),
-                                                            ForeignKey("invitation.id"))
-    payload_encrypted: Mapped[str | None] = mapped_column(Text)
-    status: Mapped[str] = mapped_column(String(16), default="PENDING")
-    attempts: Mapped[int] = mapped_column(Integer, default=0)
-    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    last_error: Mapped[str | None] = mapped_column(Text)
-    provider_message_id: Mapped[str | None] = mapped_column(String(100))
-    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
