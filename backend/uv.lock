@@ -962,6 +962,19 @@ wheels = [
 ]
 
 [[package]]
+name = "resend"
+version = "2.56.2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "requests" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/ad/eb/e8a531cd90d9eb443bca524767b9ba677470fe4bdc9dbb70c1afb25dd3fe/resend-2.56.2.tar.gz", hash = "sha256:b05a7b500fe3cb0dc3ab2df9d0aa2fdd521964a9c608ae097874da3602865bcc", size = 88760, upload-time = "2026-11-26T20:59:40.628Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/68/91/76a4fe522166a5735f3d40410cf08c7abed7a4c4bb32d260303215f156b6/resend-2.56.2-py3-none-any.whl", hash = "sha256:09a9dbb7bd9e42cbf143d2ba1a6aa54594c8d718d1c2470d671aefa72e8550e5", size = 129618, upload-time = "2026-11-26T20:59:39.265Z" },
+]
+
+[[package]]
 name = "rich"
 version = "15.0.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1226,6 +1239,7 @@ dependencies = [
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "pyjwt" },
+    { name = "resend" },
     { name = "sqlalchemy", extra = ["asyncio"] },
 ]
 
@@ -1248,6 +1262,7 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.9" },
     { name = "pydantic-settings", specifier = ">=2.6" },
     { name = "pyjwt", specifier = ">=2.15.1" },
+    { name = "resend", specifier = ">=2.56.2" },
     { name = "sqlalchemy", extras = ["asyncio"], specifier = ">=2.0.36" },
 ]
 
