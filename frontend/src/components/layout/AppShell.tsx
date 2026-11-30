@@ -3,13 +3,30 @@ import { Outlet, NavLink } from 'react-router-dom'
 import {
   PenLine, Package2, History, LayoutDashboard,
   Lightbulb, TrendingUp, Upload, Settings, RefreshCw,
-  MoreHorizontal, LogOut, X,
+  MoreHorizontal, LogOut, X, Bell,
   type LucideIcon,
 } from 'lucide-react'
 import { useAuth } from '@/hooks/useAuth'
 import { AppSyncBadge } from '@/components/ui/SyncBadge'
+import { useUnreadAlertCount } from '@/api/alerts'
 import { cn } from '@/lib/cn'
 import type { Role } from '@/stores/authStore'
+
+// ─── Alerts bell ─────────────────────────────────────────────────────────────
+
+function AlertsBell() {
+  const count = useUnreadAlertCount().data ?? 0
+  return (
+    <div className="relative">
+      <Bell className="h-[18px] w-[18px] text-text-muted" strokeWidth={1.5} />
+      {count > 0 && (
+        <span className="absolute -right-1.5 -top-1.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-critical px-0.5 text-[9px] font-semibold leading-none text-white">
+          {count > 99 ? '99+' : count}
+        </span>
+      )}
+    </div>
+  )
+}
 
 // ─── Nav item registry ────────────────────────────────────────────────────────
 
@@ -92,13 +109,21 @@ function Sidebar({
         <AppSyncBadge />
         <div className="flex items-center justify-between gap-2">
           <span className="truncate text-sm text-ink">{user?.fullName}</span>
-          <button
-            onClick={onSignOut}
-            className="shrink-0 rounded-lg p-1.5 text-text-muted transition-colors hover:bg-bg hover:text-critical"
-            aria-label="Sign out"
-          >
-            <LogOut className="h-4 w-4" strokeWidth={1.5} />
-          </button>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              className="rounded-lg p-1.5 text-text-muted transition-colors hover:bg-bg hover:text-ink"
+              aria-label="Alerts"
+            >
+              <AlertsBell />
+            </button>
+            <button
+              onClick={onSignOut}
+              className="rounded-lg p-1.5 text-text-muted transition-colors hover:bg-bg hover:text-critical"
+              aria-label="Sign out"
+            >
+              <LogOut className="h-4 w-4" strokeWidth={1.5} />
+            </button>
+          </div>
         </div>
       </div>
     </aside>
@@ -114,7 +139,10 @@ function MobileHeader() {
         <img src="/favicon.svg" alt="Vastum" className="h-7 w-7" />
         <span className="font-grotesk text-base font-medium text-ink">Vastum</span>
       </div>
-      <AppSyncBadge />
+      <div className="flex items-center gap-3">
+        <AlertsBell />
+        <AppSyncBadge />
+      </div>
     </header>
   )
 }
