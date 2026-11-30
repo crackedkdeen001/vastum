@@ -17,11 +17,11 @@ _Last updated: 2026-11-29_
 | 4 | Analytics views and API, analyst read-only role | BE-VIEW-01…09 · BE-API-20…23, 31 · BE-RULE-09, 10 | ⬜ To do |
 | 5 | Seed generator (placeholder DA-SYN params) | BE-SEED-01…05 | ⬜ To do |
 | 6 | AI job: forecasts, recommendations, Gemini text | BE-AI-01…07 · BE-API-24…27 | ⬜ To do |
-| 7 | File import (CSV / spreadsheet) | BE-IMP-01…06 · BE-API-28…30 | ⬜ To do |
+| 7 | File import (CSV / spreadsheet) | BE-IMP-01…06 · BE-API-28…30, 30a · BE-DM-08 | ✅ Done (branch `backend/phase-7`) |
 | 8 | Direct database link (PostgreSQL / MySQL) | BE-DM-11, 13, 14 · BE-IMP-07…13 · BE-API-32…36 | ⬜ To do |
 | 9 | Acceptance pass | BE-AC-01…11 | ⬜ To do |
 
-**Tests:** 327 passing (Phases 0–3). See [Test layout](#test-layout).
+**Tests:** 453 passing (Phases 0–3 and 7). See [Test layout](#test-layout).
 
 ---
 
@@ -58,11 +58,12 @@ Tests are grouped by category. Run one group with `uv run pytest tests/<group>`.
 | `tests/core/` | App plumbing and BE-0 conventions: config (Render URL normalisation, secrets, CORS list), CORS, error shape, health, pagination, log redaction and app logging | 29 |
 | `tests/auth/` | Register, login, refresh, `/me`, token rules, password policy (BE-AUTH, BE-API-01…04), and invites: invite, preview, accept, status (BE-API-05/05a–c) | 63 |
 | `tests/catalogue/` | Departments, items, suppliers: CRUD, soft delete, versions / `STALE_VERSION`, tenancy, permissions (BE-API-06…08) | 54 |
-| `tests/ledger/` | Stock events and rules: stock in, usage/waste, count adjust, transfer, reversal, idempotency, the events and stock APIs, immutability, Phase 2 regressions (BE-RULE, BE-API-10…15) | 106 |
+| `tests/ledger/` | Stock events and rules: stock in, usage/waste, count adjust, transfer, reversal, idempotency, the events and stock APIs, immutability, the import balance cache, regressions (BE-RULE, BE-API-10…15) | 110 |
 | `tests/mail/` | Outgoing email: outbox worker, Resend client against a mocked API, backoff schedule (BE-MAIL) | 34 |
 | `tests/sync/` | Offline sync: push, pull and cursor paging, late events and conflicts, clock skew (BE-SYNC, BE-RULE-07, BE-AC-04) | 36 |
 | `tests/alerts/` | Admin alert list and mark-as-read (BE-API-37/38) | 5 |
-| `tests/support/` | Shared helpers, not tests: `factories.py`, `ledger_helpers.py`, `invite_helpers.py`, `email_fakes.py` | — |
+| `tests/imports/` | File import: reading CSV and spreadsheets, mapping and suggestions, row parsing, upload, preview, commit, duplicates (BE-IMP, BE-API-28…30a, BE-AC-08) | 122 |
+| `tests/support/` | Shared helpers, not tests: `factories.py`, `ledger_helpers.py`, `invite_helpers.py`, `email_fakes.py`, `sync_helpers.py`, `import_helpers.py` | — |
 
 New tests go in the folder for their category. Regression tests are named `test_regression_*` and sit next to the feature they guard.
 
@@ -321,15 +322,55 @@ Deploying to Render is covered in [`README.md`](./README.md#deploy-on-render).
   - A CLI, `python -m app.jobs ai-run`, is added because free Render services sleep.
 - **API:** `/forecasts`, `/recommendations`, `PATCH /recommendations/{id}`, `/ai/run`.
 
-## Phase 7: File import ⬜
+## Phase 7: File import ✅
 
-- **Upload:** files up to 5 MB, CSV or xlsx. Detect the header row and return the first 20 rows. Store the file under `uploads/{job_id}` with its sha256 (gap G3).
-- **Preview:** validates the mapping (`IMPORT_MAPPING_INVALID`) and validates the first 50 rows without importing anything.
-- **Commit:**
-  - Item, department and supplier names are matched case-insensitively, creating any that are missing.
-  - Dates are accepted as `YYYY-MM-DD` or `DD/MM/YYYY`, and NGN is converted to kobo.
-  - Rows go through `apply_event` with `source=IMPORT`.
-- **Idempotency (IMP-06):** event id = `uuid5(file_hash, row_no)`. BE-AC-08: importing the same file twice imports it once.
+Built ahead of Phases 4–6 because it only needs the ledger.
+
+**Flow:**
+1. `POST /imports`: upload a file (multipart). The response gives the columns, the first 20 rows and a suggested mapping.
+2. `POST /imports/{id}/preview` with a `column_mapping`: an **exact dry run** of every row, rolled back. Returns totals, the first 50 row results and the "will create" lists.
+3. `POST /imports/{id}/commit`.
+4. `GET /imports/{id}`: reopen the report.
+
+**Built (`app/services/imports/`):**
+- **`reader.py`:**
+  - CSV through Python's `csv` module: UTF-8 with or without a byte-order mark, or Latin-1, separated by comma, semicolon or tab.
+  - Spreadsheets through **python-calamine**: `.xlsx`, `.xls`, `.xlsb`, `.ods`, first sheet with data.
+  - Header detection within the first 10 rows, so title rows are skipped.
+  - Limits: 5 MB and 10,000 data rows.
+  - Row numbers match the spreadsheet.
+- **`mapping.py` + `synonyms.py`:**
+  - The mapping is `{columns, fixed}`, with required fields and a fixed value allowed for event type, category, unit, departments, supplier and reason.
+  - Problems come back as `IMPORT_MAPPING_INVALID`, listing each one.
+  - Header suggestion: exact names first, then headers *containing* a keyword ("Drug/Item Description", "Ward/Unit"), with specific fields matched first.
+  - Everyday wording is understood (Received / Issued / Expired / Transferred…).
+- **`rows.py`:**
+  - Whole-number quantities, with clear messages for anything ≤ 0. A count of 0 is allowed.
+  - Day-first dates, and ISO dates and times; a date-only row is placed at 00:00 Lagos time.
+  - ₦ amounts converted to kobo.
+  - Transfers need two different departments (`to_department_name`). Reversals are refused.
+  - A batch number is generated for stock-in rows without one (`IMPORT-<expiry|NOEXP>-<kobo>`).
+  - A spreadsheet batch number stored as a number is kept as-is, with a `BATCH_NUMBER_NUMERIC` warning.
+  - Same-day rows go deliveries first, then outflows, then counts.
+- **`runner.py`:**
+  - Matches item, department and supplier names ignoring case, creating any that are missing.
+  - Gives each row a stable id: `uuid5(facility, file hash, row)`.
+  - Looks up already-imported rows **in one query**.
+  - Sends rows oldest first through `apply_event(source=IMPORT)`, commits in chunks of 500, and explains when only expired stock blocked a usage.
+- **Ledger additions:**
+  - `BalanceCache`: each item's history is loaded once per import, so imports no longer re-add the history in the database for every row. The stock rules stay in the handlers. `tests/ledger/test_balance_cache.py` checks the results are identical to the normal database path.
+  - `known_new` (skip the per-row duplicate lookup) and `lock` (off for preview dry runs).
+  - Expiry checks now use the event's own date (regressions).
+- **`import_job`** (migration `0005`): file bytes and hash (G3), mapping, status, totals (`rows_duplicate`, `rows_warned`), and errors/warnings with row number, code, message and the row's original values. The file is cleared once the import completes. A failed commit can be retried.
+
+**Performance (10,000 rows, local Postgres):** preview 25.8 s, commit 34.2 s, re-import 0.7 s. Before the balance cache, it was still running after 10 minutes.
+
+**Verified with a real-looking export** (`mock_hospital_stock_export.csv`, 341 rows):
+- The suggestion mapped 12 of 12 columns.
+- 335 rows imported and 6 rejected, each with a clear reason: a negative quantity, an over-draw, waste with no reason, a drug delivery with no expiry, and two usages blocked by expired insulin.
+- Re-importing gave 341 duplicates and 0 new rows.
+
+**Not done:** DuckDB as the reader was considered and set aside, and the reader is unchanged.
 
 ## Phase 8: Direct database link ⬜
 
@@ -366,7 +407,7 @@ Deploying to Render is covered in [`README.md`](./README.md#deploy-on-render).
 | G1 | Where STOCK_CONFLICT is stored | ✅ Resolved: `alert` table (BE-DM-11) | Phase 3 |
 | G2 | How an invited user gets a password | ✅ Resolved: one-time temporary password (BE-API-05) | Phase 1 |
 | G5 | COUNT_ADJUST without a batch, and a zero difference | ✅ Resolved: item-level counts, zero stored as quantity 0 (BE-RULE-02) | Phase 2 |
-| G3 | `import_job` has no `file_hash` | Add a `file_hash` column | Phase 7 |
+| G3 | `import_job` has no `file_hash` | ✅ Resolved: `import_job.file_hash` (BE-DM-08) | Phase 7 |
 | G4 | `/ai/run` returns `job_id` but there is no job table | Add a small `ai_job` table (status, started/finished, error) | Phase 6 |
 | G6 | `clock_skew` flag not in BE-DM-07 | ✅ Resolved: `stock_event.clock_skew` (BE-DM-07, BE-SYNC-06) | Phase 3 |
 | G7 | `db_connection` has no source primary-key field | Detect it at preview and store it (`pk_column`). Refuse tables without a PK | Phase 8 |

@@ -65,3 +65,48 @@ async def test_regression_split_replay_after_offset_input_is_identical(client, a
 
     # Assert
     assert fresh == replay
+
+
+async def test_regression_backdated_stock_in_is_not_flagged_expired_on_arrival(
+        client, admin_headers, drug):
+    # Bug (found planning imports): EXPIRED_ON_ARRIVAL compared expiry with *today*, so a
+    # 2019 delivery that expired in 2020 was flagged as expired when it arrived.
+    # Arrange
+    payload = {**event("STOCK_IN", drug, 10, batch_number="H-2019", unit_cost_kobo=100,
+                       expiry_date="2020-06-30"), "occurred_at": "2019-03-01T09:00:00+00:00"}
+
+    # Act
+    stored = (await post_ok(client, admin_headers, payload))[0]
+
+    # Assert
+    assert stored["status"] == "ACCEPTED"
+    assert stored["warnings"] == []
+
+
+async def test_regression_backdated_usage_can_use_a_batch_that_was_in_date_then(
+        client, admin_headers, drug):
+    # Bug: USAGE auto-pick skipped batches expired *today*, rejecting historical usage.
+    # Arrange
+    await post_ok(client, admin_headers, {
+        **event("STOCK_IN", drug, 10, batch_number="H-2019", unit_cost_kobo=100,
+                expiry_date="2020-06-30"), "occurred_at": "2019-03-01T09:00:00+00:00"})
+
+    # Act
+    usage = (await post_ok(client, admin_headers, {
+        **event("USAGE", drug, 4), "occurred_at": "2019-05-01T09:00:00+00:00"}))[0]
+
+    # Assert
+    assert usage["status"] == "ACCEPTED"
+
+
+async def test_regression_stock_in_expired_before_its_own_date_is_still_flagged(
+        client, admin_headers, drug):
+    # Arrange
+    payload = {**event("STOCK_IN", drug, 10, batch_number="H-OLD", unit_cost_kobo=100,
+                       expiry_date="2019-01-31"), "occurred_at": "2019-03-01T09:00:00+00:00"}
+
+    # Act
+    stored = (await post_ok(client, admin_headers, payload))[0]
+
+    # Assert
+    assert stored["warnings"] == ["EXPIRED_ON_ARRIVAL"]

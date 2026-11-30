@@ -144,6 +144,77 @@ async def batch_on_hand(db: AsyncSession, batch_id: uuid.UUID, as_of: datetime) 
     return int(value or 0)
 
 
+class BalanceCache:
+    """In-memory copy of each touched item's batches and effective events, for bulk work
+    (file import). Loaded once per item, then kept current as events are applied, so a
+    big import does not re-add every item's history in the database for every row.
+
+    It only changes where balances are read from: the rules in the handlers below are the
+    same for every caller (tests/ledger/test_balance_cache.py checks the results match).
+    """
+
+    def __init__(self) -> None:
+        self._batches: dict[uuid.UUID, dict[uuid.UUID, tuple[date | None, datetime]]] = {}
+        # item -> [(occurred_at, sync_seq, batch_id, signed_qty, event_id)]
+        self._events: dict[uuid.UUID, list[tuple]] = {}
+
+    async def _load(self, db: AsyncSession, item_id: uuid.UUID) -> None:
+        if item_id in self._events:
+            return
+        batches = await db.execute(select(Batch.id, Batch.expiry_date, Batch.received_at)
+                                   .where(Batch.item_id == item_id))
+        self._batches[item_id] = {b: (exp, rec) for b, exp, rec in batches}
+        events = await db.execute(text(
+            "SELECT occurred_at, sync_seq, batch_id, signed_qty, id FROM ledger_effective_event"
+            " WHERE item_id = :item AND batch_id IS NOT NULL"), {"item": item_id})
+        self._events[item_id] = [tuple(row) for row in events]
+
+    async def balances(self, db: AsyncSession, item_id: uuid.UUID,
+                       as_of: datetime) -> list["_BatchBalance"]:
+        await self._load(db, item_id)
+        totals: dict[uuid.UUID, int] = {}
+        for occurred, _, batch_id, qty, _ in self._events[item_id]:
+            if occurred <= as_of:
+                totals[batch_id] = totals.get(batch_id, 0) + qty
+        found = [_BatchBalance(b, exp, rec, totals.get(b, 0))
+                 for b, (exp, rec) in self._batches[item_id].items() if rec <= as_of]
+        return sorted(found, key=lambda x: (x.expiry_date or _FAR_FUTURE, x.received_at,
+                                            x.batch_id))
+
+    async def on_hand(self, db: AsyncSession, item_id: uuid.UUID, batch_id: uuid.UUID,
+                      as_of: datetime) -> int:
+        await self._load(db, item_id)
+        return sum(qty for occurred, _, b, qty, _ in self._events[item_id]
+                   if b == batch_id and occurred <= as_of)
+
+    async def min_running_from(self, db: AsyncSession, item_id: uuid.UUID,
+                               batch_id: uuid.UUID, since: datetime) -> int | None:
+        await self._load(db, item_id)
+        running, lowest = 0, None
+        for occurred, _, b, qty, _ in sorted(e for e in self._events[item_id]
+                                             if e[2] == batch_id):
+            running += qty
+            if occurred >= since:
+                lowest = running if lowest is None else min(lowest, running)
+        return lowest
+
+    def add_batch(self, batch: Batch) -> None:
+        if batch.item_id in self._batches:
+            self._batches[batch.item_id][batch.id] = (batch.expiry_date, batch.received_at)
+
+    def record(self, item_id: uuid.UUID, events: list[StockEvent]) -> None:
+        if item_id not in self._events:
+            return
+        rows = self._events[item_id]
+        for e in events:
+            if e.status != "ACCEPTED":
+                continue
+            if e.type == "REVERSAL":  # the reversed event stops counting
+                rows[:] = [r for r in rows if r[4] != e.reverses_event_id]
+            elif e.batch_id is not None:
+                rows.append((e.occurred_at, e.sync_seq, e.batch_id, signed_quantity(e), e.id))
+
+
 async def _reversed_already(db: AsyncSession, event_id: uuid.UUID) -> bool:
     found = await db.scalar(select(StockEvent.id).where(
         StockEvent.reverses_event_id == event_id, StockEvent.status == "ACCEPTED"))
@@ -226,6 +297,17 @@ class _Ctx:
     item: Item
     base: dict[str, Any]
     now: datetime
+    cache: BalanceCache | None = None
+
+    async def balances(self, as_of: datetime) -> list[_BatchBalance]:
+        if self.cache is not None:
+            return await self.cache.balances(self.db, self.item.id, as_of)
+        return await batch_balances(self.db, self.item.id, as_of)
+
+    async def on_hand(self, batch_id: uuid.UUID, as_of: datetime) -> int:
+        if self.cache is not None:
+            return await self.cache.on_hand(self.db, self.item.id, batch_id, as_of)
+        return await batch_on_hand(self.db, batch_id, as_of)
 
 
 async def _stock_in(ctx: _Ctx) -> list[StockEvent]:
@@ -251,9 +333,11 @@ async def _stock_in(ctx: _Ctx) -> list[StockEvent]:
                       received_at=data.occurred_at)
         db.add(batch)
         await db.flush()
+        if ctx.cache is not None:
+            ctx.cache.add_batch(batch)
     # A reused batch keeps its own expiry and cost.
     warnings = []
-    if batch.expiry_date is not None and batch.expiry_date < lagos_today(ctx.now):
+    if batch.expiry_date is not None and batch.expiry_date < lagos_today(data.occurred_at):
         warnings.append("EXPIRED_ON_ARRIVAL")  # BE-RULE-05: warning only
     return [_event(ctx.base, batch_id=batch.id, warnings=warnings)]
 
@@ -264,13 +348,13 @@ async def _usage_or_waste(ctx: _Ctx) -> list[StockEvent]:
         raise _Rejection("REASON_REQUIRED")
     if data.batch_id is not None:
         batch = await _own_batch(db, data.batch_id, item)
-        if await batch_on_hand(db, batch.id, data.occurred_at) < data.quantity:
+        if await ctx.on_hand(batch.id, data.occurred_at) < data.quantity:
             raise _Rejection("INSUFFICIENT_STOCK", {"batch_id": batch.id})
         return [_event(ctx.base, batch_id=batch.id)]
-    balances = await batch_balances(db, item.id, data.occurred_at)
+    balances = await ctx.balances(data.occurred_at)
     if data.type == "USAGE":
         # Expired stock must not be issued to patients; WASTE can still write it off.
-        today = lagos_today(ctx.now)
+        today = lagos_today(data.occurred_at)  # expired as of the event, not today
         balances = [b for b in balances if b.expiry_date is None or b.expiry_date >= today]
     return _split(ctx.base, _allocate(balances, data.quantity))
 
@@ -281,11 +365,11 @@ async def _count_adjust(ctx: _Ctx) -> list[StockEvent]:
     counted = data.quantity
     if data.batch_id is not None:
         batch = await _own_batch(db, data.batch_id, item)
-        diff = counted - await batch_on_hand(db, batch.id, data.occurred_at)
+        diff = counted - await ctx.on_hand(batch.id, data.occurred_at)
         return [_event(ctx.base, batch_id=batch.id, quantity=abs(diff),
                        delta_sign=-1 if diff < 0 else 1)]
 
-    balances = await batch_balances(db, item.id, data.occurred_at)
+    balances = await ctx.balances(data.occurred_at)
     on_hand = sum(b.on_hand for b in balances)
     diff = counted - on_hand
     if diff == 0:
@@ -309,8 +393,7 @@ async def _transfer(ctx: _Ctx) -> list[StockEvent]:
     if (data.department_id is None or data.to_department_id is None
             or data.department_id == data.to_department_id):
         raise _Rejection("VALIDATION_ERROR")
-    on_hand = sum(b.on_hand for b in await batch_balances(ctx.db, ctx.item.id,
-                                                          data.occurred_at))
+    on_hand = sum(b.on_hand for b in await ctx.balances(data.occurred_at))
     if data.quantity > on_hand:
         raise _Rejection("INSUFFICIENT_STOCK")
     return [_event(ctx.base, batch_id=None)]
@@ -370,14 +453,19 @@ _HANDLERS = {
 # ---- entry point -----------------------------------------------------------
 
 async def apply_event(db: AsyncSession, actor: Actor, data: EventIn, *,
-                      source: str = "MANUAL", now: datetime | None = None) -> LedgerResult:
+                      source: str = "MANUAL", now: datetime | None = None,
+                      lock: bool = True,
+                      balance_cache: BalanceCache | None = None,
+                      known_new: bool = False) -> LedgerResult:
     """Validate and store one event (possibly split). The caller commits.
 
     Raises AppError(INVALID_REFERENCE, 422) without storing anything when the item is
     unknown or belongs to another facility. Every other problem is stored as a REJECTED row.
     """
     now = now or datetime.now(UTC)
-    if stored := await _stored(db, actor.facility_id, data.id):
+    # known_new: the caller already checked the id in bulk (file import). The primary key
+    # still refuses a duplicate if one slips in concurrently.
+    if not known_new and (stored := await _stored(db, actor.facility_id, data.id)):
         return LedgerResult(stored, replayed=True)
     clock_skew = data.occurred_at > now + CLOCK_SKEW_TOLERANCE
     if clock_skew:  # BE-SYNC-06: a device clock far ahead; use server time instead
@@ -387,9 +475,10 @@ async def apply_event(db: AsyncSession, actor: Actor, data: EventIn, *,
     if item is None or item.facility_id != actor.facility_id:
         raise AppError("INVALID_REFERENCE", "Unknown item", status=422,
                        details={"field": "item_id"})
-    await _lock_item(db, item.id)
-    if stored := await _stored(db, actor.facility_id, data.id):  # lost a race to a duplicate
-        return LedgerResult(stored, replayed=True)
+    if lock:  # dry runs (import preview) are rolled back and need no lock
+        await _lock_item(db, item.id)
+    if not known_new and (stored := await _stored(db, actor.facility_id, data.id)):
+        return LedgerResult(stored, replayed=True)  # lost a race to a duplicate
 
     base: dict[str, Any] = {
         "id": data.id, "facility_id": actor.facility_id, "type": data.type,
@@ -403,7 +492,8 @@ async def apply_event(db: AsyncSession, actor: Actor, data: EventIn, *,
     }
     if clock_skew:
         base["recorded_at"] = now
-    ctx = _Ctx(db=db, actor=actor, data=data, item=item, base=base, now=now)
+    ctx = _Ctx(db=db, actor=actor, data=data, item=item, base=base, now=now,
+               cache=balance_cache)
     try:
         await _common_checks(ctx)
         events = await _HANDLERS[data.type](ctx)
@@ -412,12 +502,15 @@ async def apply_event(db: AsyncSession, actor: Actor, data: EventIn, *,
                                 "reject_reason": rejection.code})]
     db.add_all(events)
     await db.flush()
-    await _flag_conflicts(db, actor, item, events)
+    if balance_cache is not None:
+        balance_cache.record(item.id, events)
+    await _flag_conflicts(db, actor, item, events, balance_cache)
     return LedgerResult(events)
 
 
 async def _flag_conflicts(db: AsyncSession, actor: Actor, item: Item,
-                          events: list[StockEvent]) -> None:
+                          events: list[StockEvent],
+                          cache: BalanceCache | None = None) -> None:
     """BE-RULE-07: an accepted late event never rejects later ones. If a batch's running
     balance now dips below zero at or after the event, raise a STOCK_CONFLICT alert."""
     for e in events:
@@ -429,7 +522,11 @@ async def _flag_conflicts(db: AsyncSession, actor: Actor, item: Item,
             since, effect = original.occurred_at, -signed_quantity(original)
         if effect >= 0:
             continue  # adding stock cannot create a shortfall
-        lowest = await db.scalar(_MIN_BALANCE_FROM, {"batch_id": e.batch_id, "since": since})
+        if cache is not None:
+            lowest = await cache.min_running_from(db, item.id, e.batch_id, since)
+        else:
+            lowest = await db.scalar(_MIN_BALANCE_FROM, {"batch_id": e.batch_id,
+                                                         "since": since})
         if lowest is not None and lowest < 0:
             await raise_stock_conflict(db, actor.facility_id, item, e, int(lowest))
 
