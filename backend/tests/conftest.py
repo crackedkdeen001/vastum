@@ -15,6 +15,7 @@ from alembic import command
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.main import create_app
+from app.services.connections.sync import get_sync_trigger
 from app.services.email.dispatch import get_outbox_trigger
 from tests.support.factories import headers_for, make_facility, make_user
 
@@ -63,6 +64,10 @@ def app(db: AsyncSession):
     triggered: list = []
     application.dependency_overrides[get_outbox_trigger] = lambda: triggered.append
     application.state.triggered = triggered
+    # BE-API-35: record background sync kicks; tests run them inline with perform_sync.
+    synced: list = []
+    application.dependency_overrides[get_sync_trigger] = lambda: synced.append
+    application.state.synced = synced
     return application
 
 

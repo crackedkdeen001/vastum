@@ -1,6 +1,16 @@
 from fastapi import APIRouter
 
-from app.api.v1 import alerts, auth, catalogue, events, health, imports, stock, sync
+from app.api.v1 import (
+    alerts,
+    auth,
+    catalogue,
+    connections,
+    events,
+    health,
+    imports,
+    stock,
+    sync,
+)
 
 api_router = APIRouter(prefix="/api/v1")
 api_router.include_router(health.router)
@@ -11,3 +21,4 @@ api_router.include_router(stock.router)
 api_router.include_router(sync.router)
 api_router.include_router(alerts.router)
 api_router.include_router(imports.router)
+api_router.include_router(connections.router)

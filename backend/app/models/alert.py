@@ -18,6 +18,7 @@ class Alert(IdMixin, TimestampMixin, FacilityMixin, Base):
 
     type: Mapped[str] = mapped_column(String(24))
     item_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), ForeignKey("item.id"))
-    connection_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    connection_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("db_connection.id"))
     message: Mapped[str] = mapped_column(Text)
     is_read: Mapped[bool] = mapped_column(Boolean, default=False)

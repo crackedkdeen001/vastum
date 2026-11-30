@@ -18,10 +18,10 @@ _Last updated: 2026-11-29_
 | 5 | Seed generator (placeholder DA-SYN params) | BE-SEED-01…05 | ⬜ To do |
 | 6 | AI job: forecasts, recommendations, Gemini text | BE-AI-01…07 · BE-API-24…27 | ⬜ To do |
 | 7 | File import (CSV / spreadsheet) | BE-IMP-01…06 · BE-API-28…30, 30a · BE-DM-08 | ✅ Done (branch `backend/phase-7`) |
-| 8 | Direct database link (PostgreSQL / MySQL) | BE-DM-11, 13, 14 · BE-IMP-07…13 · BE-API-32…36 | ⬜ To do |
+| 8 | Direct database link (PostgreSQL / MySQL, scheduled sync) | BE-DM-13/14 · BE-IMP-07…13 · BE-API-32…36 · BE-AC-09…11 | ✅ Done (branch `backend/phase-8`, not committed) |
 | 9 | Acceptance pass | BE-AC-01…11 | ⬜ To do |
 
-**Tests:** 453 passing (Phases 0–3 and 7). See [Test layout](#test-layout).
+**Tests:** 511 passing (Phases 0–3, 7 and 8). See [Test layout](#test-layout).
 
 ---
 
@@ -62,6 +62,7 @@ Tests are grouped by category. Run one group with `uv run pytest tests/<group>`.
 | `tests/mail/` | Outgoing email: outbox worker, Resend client against a mocked API, backoff schedule (BE-MAIL) | 34 |
 | `tests/sync/` | Offline sync: push, pull and cursor paging, late events and conflicts, clock skew (BE-SYNC, BE-RULE-07, BE-AC-04) | 36 |
 | `tests/alerts/` | Admin alert list and mark-as-read (BE-API-37/38) | 5 |
+| `tests/connections/` | Database link: PostgreSQL adapter (real `source_db`), MySQL adapter (fake driver), API, syncs, failures and recovery, secrets never exposed, CLI (BE-IMP-07…13, BE-AC-09…11) | 50 |
 | `tests/imports/` | File import: reading CSV and spreadsheets, mapping and suggestions, row parsing, upload, preview, commit, duplicates (BE-IMP, BE-API-28…30a, BE-AC-08) | 122 |
 | `tests/support/` | Shared helpers, not tests: `factories.py`, `ledger_helpers.py`, `invite_helpers.py`, `email_fakes.py`, `sync_helpers.py`, `import_helpers.py` | — |
 
@@ -372,18 +373,58 @@ Built ahead of Phases 4–6 because it only needs the ledger.
 
 **Not done:** DuckDB as the reader was considered and set aside, and the reader is unchanged.
 
-## Phase 8: Direct database link ⬜
+## Phase 8: Direct database link ✅
 
-- **Tables:** `db_connection`, `sync_run`, `alert`. `stock_event.source` gains `DB_SYNC`.
-- **Adapters:** psycopg for PostgreSQL and PyMySQL for MySQL, behind one `SourceAdapter` interface: `test`, `list_tables`, `columns`, `preview`, `primary_key`, `fetch_since`. Sync drivers run in threads.
-- **Test connection (IMP-07):** 10 s timeout (`CONNECTION_FAILED`), then a read-only privilege check (`NOT_READ_ONLY`).
-- **At query time:** every read runs in a read-only transaction. Table and column names come from the mapped allow-list, and values are parameterised.
-- **Incremental pull (IMP-09):** `cursor_col > last` in cursor order, at most 5,000 rows. The first sync covers the last 12 months.
-- **Deterministic ids (IMP-11):** `uuid5(connection_id, source_pk)`. Detecting the source primary key needs gap G7.
-- **Schedule (IMP-10):** a tick every 5 minutes runs due connections, with a per-connection advisory lock so runs never overlap.
-- **Failure (IMP-12):** after 3 failed runs in a row, status becomes `FAILING` and a `CONNECTION_FAILING` alert is raised.
-- **Security (IMP-13):** Fernet-encrypted password, write-only in the API, redacted from logs and errors.
-- **Tests:** BE-AC-09 (a read-write account is refused), BE-AC-10 (no duplicates, new rows arrive), BE-AC-11 (the password never appears in any response or log), all against `source_db`.
+**Flow:**
+1. `POST /connections/test`: checks the address, connects (10 s timeout) and proves the account is read-only.
+2. `POST /connections/preview`: the table's columns, 20 rows, its primary key and a suggested mapping.
+3. `POST /connections`: saves the link. It re-tests first; the password is encrypted and never returned.
+4. The scheduler (every 5 min) or `POST /connections/{id}/sync` runs a **sync**. It reads changed rows, passes them through Phase 7's mapping and row checks and the fast import runner (`source = DB_SYNC`), and only moves the stored cursor when the run succeeds.
+
+**Built (`app/services/connections/`):**
+- **`base.py`:** the `SourceAdapter` interface (strategy pattern) and `ConnectionParams` (password excluded from reprs).
+- **`postgres.py`:** psycopg 3 async.
+  - Read-only proof: refuses superusers, roles that can create roles or databases, and any account with INSERT, UPDATE, DELETE or TRUNCATE on a table.
+  - Every session uses `default_transaction_read_only`, `SET TRANSACTION READ ONLY` and a statement timeout.
+  - Table and column names come only from the catalogue and are quoted.
+- **`mysql.py`:** PyMySQL in a worker thread. `SHOW GRANTS` parsing, `START TRANSACTION READ ONLY`, backtick quoting. It's unit-tested with a fake driver; there's no MySQL server locally.
+- **No address guard yet (SSRF protection deferred):** any host can be linked. See open risks.
+- **`service.py`:** the adapter registry, test (raises `NOT_READ_ONLY`), and preview.
+- **`sync.py`:**
+  - The keyset cursor is `(cursor value, key)`, so rows sharing an `updated_at` aren't skipped.
+  - Timestamp cursors re-read the last 10 minutes, to catch rows the source committed late.
+  - Only rows from the 12 months before the link was created are imported, **on every sync**.
+  - Event id = `uuid5(connection, key)`. Rows edited in the source count as duplicates.
+  - Up to 5,000 rows per run.
+  - One `RUNNING` run per connection (unique index); a run left `RUNNING` for over 1 hour is closed.
+  - 3 failures in a row → `FAILING`, plus one `CONNECTION_FAILING` alert. The next success sets the status back to `ACTIVE` and marks the alert read.
+- **`app/jobs.py`:** `python -m app.jobs connections-sync`, for a Render Cron Job (free web services sleep).
+- **Migration `0006`:** `db_connection` (with `key_columns`, `last_cursor`), `sync_run` (with `trigger`, `rows_duplicate`), the alert → connection foreign key, and one unread alert per connection.
+- **Crypto:** `CONNECTION_ENCRYPTION_KEY` key ring. It also reads values made with the app key or the derived key, so setting a key later never strands saved passwords.
+- **Reuse:** the import runner now takes `event_id_for`, `note_for` and `source`. Database rows get JSON-safe values (`Decimal`, `UUID`, bytes). The numeric-batch warning applies to spreadsheets only.
+
+**Decisions:**
+- PyMySQL.
+- **SSRF protection deferred:** an allow-list guard was built, then removed at the user's request so any host can connect. It will be added back later.
+- Primary key detected automatically, with a choice of key columns when the table has none (G7).
+- `(cursor, key)` cursor with the 10-minute re-read.
+- Edits in the source are not copied.
+- Credentials can be changed through PATCH, re-tested first.
+- `FAILING` connections keep retrying and recover on success.
+
+**Regressions fixed:**
+- Runner: a loop variable named `source` shadowed the new `source` parameter, so any run that created an item stored a row object as the event source.
+- Alert upsert: its condition didn't match the partial index's predicate.
+- **The 12-month window leaked:** it only applied to the first sync, so old rows touched later were imported. Found in the live check.
+
+**Verified live (through the API on a running server):**
+- **Test:** a read-only account OK, a writer `NOT_READ_ONLY`.
+- **Preview and create:** the password never appears in a response.
+- **Sync 1:** 9 rows imported.
+- **Sync 2:** the new row imported, the re-read rows counted as duplicates, and the 700-day-old row never imported.
+- **Stock and safety:** stock was correct, an overlapping sync got 409, and the password appeared 0 times in the server log.
+
+**Local testing note:** local Postgres trusts `localhost` (any password works), so failure tests turn the role's login off instead of changing its password.
 
 ## Phase 9: Acceptance pass ⬜
 
@@ -410,7 +451,7 @@ Built ahead of Phases 4–6 because it only needs the ledger.
 | G3 | `import_job` has no `file_hash` | ✅ Resolved: `import_job.file_hash` (BE-DM-08) | Phase 7 |
 | G4 | `/ai/run` returns `job_id` but there is no job table | Add a small `ai_job` table (status, started/finished, error) | Phase 6 |
 | G6 | `clock_skew` flag not in BE-DM-07 | ✅ Resolved: `stock_event.clock_skew` (BE-DM-07, BE-SYNC-06) | Phase 3 |
-| G7 | `db_connection` has no source primary-key field | Detect it at preview and store it (`pk_column`). Refuse tables without a PK | Phase 8 |
+| G7 | `db_connection` has no source primary-key field | ✅ Resolved: `key_columns` (primary key detected, composite keys allowed, chosen when the table has none) | Phase 8 |
 
 ## Known risks and notes
 
@@ -421,4 +462,5 @@ Built ahead of Phases 4–6 because it only needs the ledger.
 - **Blueprint not yet deployed:** the first Render deploy is still unverified. Secrets to set in the dashboard: `CORS_ORIGINS`, `GEMINI_API_KEY`, `DASHBOARD_EMBED_URL`, `ANALYST_DB_PASSWORD`, `CONNECTION_ENCRYPTION_KEY`.
 - **No CI yet:** tests run locally only. Optional: a GitHub Actions workflow with a Postgres service.
 - **Resend:** no verified sending domain yet, so invites only reach the Resend account owner until one is added. Invites queue safely if `RESEND_API_KEY` is missing.
+- **SSRF (open, deferred):** the database link connects to any host an admin enters, including internal addresses and Vastum's own database server. Add an address guard (refuse internal addresses after DNS resolution; always refuse Vastum's own database) before real hospitals use it.
 - **Inputs from the data analyst:** DA-MOD forecast settings (Phase 6), DA-SYN parameter files (Phase 5, placeholders until then), and the dashboard embed URL (Phase 4).

@@ -9,6 +9,7 @@ from app.api.v1 import api_router
 from app.core.config import Settings, get_settings
 from app.core.errors import register_error_handlers
 from app.core.logging import install_log_filters
+from app.services.connections.sync import run_due_connections
 from app.services.email.dispatch import run_outbox_worker
 
 
@@ -22,6 +23,9 @@ def _lifespan(settings: Settings):
             scheduler.add_job(run_outbox_worker, "interval", seconds=30, id="email-outbox",
                               max_instances=1, coalesce=True,
                               next_run_time=datetime.now())
+            # BE-IMP-10: database links that are due, checked every 5 minutes.
+            scheduler.add_job(run_due_connections, "interval", minutes=5, id="db-links",
+                              max_instances=1, coalesce=True)
             scheduler.start()
         yield
         if scheduler:

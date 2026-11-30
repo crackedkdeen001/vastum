@@ -46,8 +46,8 @@ All tables have id (UUID), created\_at and updated\_at unless stated. Required f
 
 | ID | Entity | Fields |
 | --- | --- | --- |
-| BE-DM-13 | db\_connection | facility\_id\*, name\*, db\_type\* (POSTGRESQL, MYSQL), host\*, port\*, database\_name\*, username\*, password\_encrypted\* (encrypted at rest, never returned by the API), source\_table\*, column\_mapping\* (JSON, same targets as BE-IMP-02), cursor\_column\* (a column that only increases, e.g. updated\_at or an auto-increment id), last\_cursor\_value, sync\_interval\_minutes\* (min 60, default 360), status\* (ACTIVE, PAUSED, FAILING), last\_sync\_at, last\_error |
-| BE-DM-14 | sync\_run | connection\_id\*, started\_at\*, finished\_at, rows\_read, rows\_imported, rows\_rejected, errors (JSON list, first 100), status\* (RUNNING, SUCCEEDED, FAILED) |
+| BE-DM-13 | db\_connection | facility\_id\*, created\_by\*, name\*, db\_type\* (POSTGRESQL, MYSQL), host\*, port\*, database\_name\*, username\*, password\_encrypted\* (encrypted at rest with CONNECTION\_ENCRYPTION\_KEY, never returned by the API), source\_table\*, column\_mapping\* (JSON, same targets as BE-IMP-02), key\_columns\* (the source row's identity: the table's primary key, detected automatically and composite keys allowed, or columns the admin picks when the table has none), cursor\_column\* (a column that only increases, e.g. updated\_at or an auto-increment id), last\_cursor (cursor value and key of the last row read), sync\_interval\_minutes\* (min 60, default 360), status\* (ACTIVE, PAUSED, FAILING), last\_sync\_at, last\_error |
+| BE-DM-14 | sync\_run | connection\_id\*, trigger\* (SCHEDULED, MANUAL), started\_at\*, finished\_at, rows\_read, rows\_imported, rows\_rejected, rows\_duplicate (rows already synced, e.g. re-read or edited in the source), errors (JSON list, first 100), status\* (RUNNING, SUCCEEDED, FAILED). At most one RUNNING run per connection |
 
 | ID | Entity | Fields |
 | --- | --- | --- |
@@ -152,8 +152,8 @@ All paths are under /api/v1. All endpoints except auth require a bearer access t
 | --- | --- | --- | --- | --- |
 | BE-API-32 | POST /connections/test | db\_type, host, port, database\_name, username, password | { ok, read\_only, tables: \[ … \] } or CONNECTION\_FAILED / NOT\_READ\_ONLY | Admin |
 | BE-API-33 | POST /connections/preview | connection fields + source\_table | columns and first 20 rows | Admin |
-| BE-API-34 | POST /connections; GET /connections; PATCH /connections/{id} | BE-DM-13 fields (password write-only); PATCH can change mapping, interval or status (ACTIVE, PAUSED) | connection without password | Admin |
-| BE-API-35 | POST /connections/{id}/sync | — | sync\_run (starts now; runs BE-IMP-09 to 12) | Admin |
+| BE-API-34 | POST /connections; GET /connections; PATCH /connections/{id} | BE-DM-13 fields (password write-only); PATCH can change name, mapping, key columns, cursor column, interval, status (ACTIVE, PAUSED) and credentials (host, port, database, username, password: re-tested before saving) | connection without password | Admin |
+| BE-API-35 | POST /connections/{id}/sync | — | sync\_run (RUNNING; starts now and runs BE-IMP-09 to 12 in the background). 409 if a sync is already running for the connection | Admin |
 | BE-API-36 | GET /connections/{id}/runs | paginated | sync\_run list, newest first | Admin |
 
 **Error codes:** VALIDATION\_ERROR, UNAUTHORISED, FORBIDDEN, NOT\_FOUND, INSUFFICIENT\_STOCK, EXPIRY\_REQUIRED, REASON\_REQUIRED, INVALID\_REFERENCE, ALREADY\_REVERSED, REVERSAL\_WINDOW\_CLOSED, IMPORT\_MAPPING\_INVALID, CONNECTION\_FAILED, NOT\_READ\_ONLY, INVITE\_INVALID, INVITE\_EXPIRED.
@@ -202,13 +202,13 @@ Clients push events they logged offline, then pull everything that changed since
 
 | ID | Step | Detail |
 | --- | --- | --- |
-| BE-IMP-07 | Test | Connect with the given credentials, list tables, and confirm the account is read-only: reject with NOT\_READ\_ONLY if it can write. Time out after 10 seconds with CONNECTION\_FAILED |
-| BE-IMP-08 | Preview | For the chosen source\_table, return its columns and the first 20 rows; mapping uses the same targets and rules as BE-IMP-02 to 04 |
-| BE-IMP-09 | Incremental pull | Each sync selects only rows where cursor\_column > last\_cursor\_value, in cursor order, at most 5,000 rows per run; then stores the new last\_cursor\_value. The first sync pulls the last 12 months only |
+| BE-IMP-07 | Test | Check the address (BE-IMP-13), connect with the given credentials (10-second timeout, CONNECTION\_FAILED), list tables, and confirm the account is read-only, rejecting with NOT\_READ\_ONLY if it can write. PostgreSQL: not a superuser, cannot create roles or databases, and no INSERT, UPDATE, DELETE or TRUNCATE on any table. MySQL: no write privilege in SHOW GRANTS. Every query also runs in a read-only transaction with a statement timeout |
+| BE-IMP-08 | Preview | For the chosen source\_table, return its columns, the first 20 rows, its primary key and a suggested mapping; mapping uses the same targets and rules as BE-IMP-02 to 04 |
+| BE-IMP-09 | Incremental pull | Each sync selects rows after the stored (cursor value, key) in (cursor\_column, key\_columns) order, at most 5,000 rows per run, then stores the (cursor value, key) of the last row read, so rows sharing a cursor value are never skipped. For timestamp cursors each sync also re-reads the last 10 minutes before the stored cursor, to catch rows the source committed late. Only rows from the 12 months before the link was created onwards are ever imported (by the mapped occurred\_at column), on every sync, so older history touched later in the source never leaks in. A source row edited after it was synced keeps its id and is counted as a duplicate: edits are not copied, because ledger events are never changed |
 | BE-IMP-10 | Schedule | A background job runs every connection whose last\_sync\_at + sync\_interval\_minutes has passed. Syncs never overlap for one connection |
-| BE-IMP-11 | No duplicates | Each source row gets a deterministic UUID from (connection\_id, the row's primary key), so re-reading a row never creates a second event (BE-RULE-06) |
-| BE-IMP-12 | Failure | A failed run records the error, keeps last\_cursor\_value, and retries next interval. After 3 failed runs in a row the status becomes FAILING and an alert is raised (BE-DM-11, type CONNECTION\_FAILING, with connection\_id) |
-| BE-IMP-13 | Security | Credentials are encrypted with a server-held key, never logged and never returned. Queries are read-only, parameterised, and limited to the mapped table and columns. Only Admins can create, view or change connections |
+| BE-IMP-11 | No duplicates | Each source row gets a deterministic UUID from (connection\_id, the row's key\_columns values), so re-reading a row never creates a second event (BE-RULE-06) |
+| BE-IMP-12 | Failure | A failed run records the error, keeps the stored cursor, and retries next interval. After 3 failed runs in a row the status becomes FAILING and an alert is raised (BE-DM-11, type CONNECTION\_FAILING, with connection\_id; at most one unread per connection). FAILING connections keep retrying; the next successful run sets the status back to ACTIVE and marks the alert read |
+| BE-IMP-13 | Security | Credentials are encrypted with a server-held key, never logged and never returned. Queries are read-only, parameterised, and limited to the mapped table and columns (names taken from the table's own column list and quoted). Only Admins can create, view or change connections. Deferred (open risk): an address guard against server-side request forgery, refusing internal addresses and Vastum's own database; until it exists any host can be linked |
 
 ## BE-VIEW. Analytics views (shared with the data analyst)
 

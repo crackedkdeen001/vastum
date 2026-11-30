@@ -267,3 +267,26 @@ async def test_regression_plain_shortfall_message_is_unchanged(client, admin_hea
 
     # Assert
     assert report["errors"][0]["message"].startswith("Not enough Gloves in stock on")
+
+
+async def test_regression_runner_source_is_not_overwritten_when_creating_items(db, admin):
+    # Bug (found building Phase 8): a loop variable named `source` in run_import shadowed the
+    # `source` parameter, so any run that created a new item stored a row object as the
+    # event source. File imports used the default and hid it; DB_SYNC runs crashed.
+    # Arrange
+    from app.services.imports.mapping import ColumnMapping, validate_mapping
+    from app.services.imports.reader import read_file
+    from app.services.imports.runner import run_import
+    from app.services.ledger import Actor
+    from tests.support.import_helpers import MAPPING
+    parsed = read_file("s.csv", csv_bytes([row(item="Brand New Item")]))
+    mapping = validate_mapping(ColumnMapping.model_validate(MAPPING), parsed.columns)
+
+    # Act
+    result = await run_import(db, actor=Actor(admin.id, admin.facility_id, "admin"),
+                              file_name="s.csv", file_hash="h", parsed=parsed, mapping=mapping,
+                              dry_run=False, source="DB_SYNC")
+
+    # Assert
+    assert result.count("VALID") == 1
+    assert [e.source for e in await _events(db)] == ["DB_SYNC"]

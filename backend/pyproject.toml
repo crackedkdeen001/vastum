@@ -16,6 +16,7 @@ dependencies = [
     "apscheduler>=3.10,<4",
     "python-calamine>=0.10.0",
     "resend>=2.56.2",
+    "pymysql>=1.2.4",
 ]
 
 [dependency-groups]
