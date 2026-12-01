@@ -15,6 +15,7 @@ from alembic import command
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.main import create_app
+from app.services.ai.job import get_ai_trigger
 from app.services.connections.sync import get_sync_trigger
 from tests.support.factories import headers_for, make_facility, make_user
 
@@ -62,6 +63,10 @@ def app(db: AsyncSession):
     synced: list = []
     application.dependency_overrides[get_sync_trigger] = lambda: synced.append
     application.state.synced = synced
+    # BE-API-27: record AI runs started by the API; tests run them inline with perform_job.
+    ai_runs: list = []
+    application.dependency_overrides[get_ai_trigger] = lambda: ai_runs.append
+    application.state.ai_runs = ai_runs
     return application
 
 

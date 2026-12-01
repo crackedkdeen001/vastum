@@ -64,8 +64,9 @@ DEMO_USERS = (
 )
 
 # Tables holding facility rows, deleted children first (foreign keys).
-_FACILITY_TABLES = ("invitation", "alert", "sync_run", "db_connection",
-                    "import_job", "batch", "item", "department", "supplier", "app_user")
+_FACILITY_TABLES = ("recommendation", "forecast", "ai_job", "invitation", "alert", "sync_run",
+                    "db_connection", "import_job", "batch", "item", "department", "supplier",
+                    "app_user")
 
 
 # Transient indexes that make the reset's foreign-key checks cheap (see reset_demo).

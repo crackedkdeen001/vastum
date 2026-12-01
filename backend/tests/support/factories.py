@@ -48,10 +48,10 @@ async def make_department(db: AsyncSession, facility: Facility, name: str = "Eme
 
 async def make_item(db: AsyncSession, facility: Facility, name: str = "Ceftriaxone 1 g", *,
                     category: str = "drug", base_unit: str = "vial", is_active: bool = True,
-                    reorder_level: int | None = None):
+                    reorder_level: int | None = None, **fields):
     from app.models.catalogue import Item
     item = Item(facility_id=facility.id, name=name, category=category, base_unit=base_unit,
-                is_active=is_active, reorder_level=reorder_level)
+                is_active=is_active, reorder_level=reorder_level, **fields)
     db.add(item)
     await db.flush()
     return item
