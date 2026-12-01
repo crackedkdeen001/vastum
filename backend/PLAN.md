@@ -14,14 +14,14 @@ _Last updated: 2026-12-01_
 | 2 | Ledger: batches, stock events, rules, stock API | BE-DM-06/07 · BE-RULE-01…06, 08 · BE-API-10…15 · BE-VIEW-02 | ✅ Done (committed on `backend/phase-2`, not pushed) |
 | 2b | Invites by email (Resend) with outbox, retries and backoff | BE-API-05, 05a–c · BE-DM-15/16 · BE-MAIL-01…08 | ✅ Done (branch `backend/phase-2b`, not committed) |
 | 3 | Offline sync: push, pull, late events, clock skew, alerts | BE-SYNC-01…07 · BE-RULE-07 · BE-AUTH-04 · BE-DM-11 · BE-API-37/38 | ✅ Done (branch `backend/phase-3`, not committed) |
-| 4 | Analytics views and API, analyst read-only role | BE-VIEW-01…07, 09…11 · BE-API-20…23, 31 · BE-RULE-09, 10 · BE-AC-03, 05 | ✅ Done (worktree, not committed) |
-| 5 | Seed generator (placeholder DA-SYN params) | BE-SEED-01…05 | ⬜ To do |
+| 4 | Analytics views and API, analyst read-only role | BE-VIEW-01…07, 09…11 · BE-API-20…23, 31 · BE-RULE-09, 10 · BE-AC-03, 05 | ✅ Done (merged, PR #14) |
+| 5 | Seed generator (placeholder DA-SYN params) | BE-SEED-01…05 | ✅ Done (branch `backend/phase-5`) |
 | 6 | AI job: forecasts, recommendations, Gemini text | BE-AI-01…07 · BE-API-24…27 | ⬜ To do |
 | 7 | File import (CSV / spreadsheet) | BE-IMP-01…06 · BE-API-28…30, 30a · BE-DM-08 | ✅ Done (branch `backend/phase-7`) |
 | 8 | Direct database link (PostgreSQL / MySQL, scheduled sync) | BE-DM-13/14 · BE-IMP-07…13 · BE-API-32…36 · BE-AC-09…11 | ✅ Done (branch `backend/phase-8`, not committed) |
 | 9 | Acceptance pass | BE-AC-01…11 | ⬜ To do |
 
-**Tests:** 566 passing (Phases 0–4, 7 and 8). See [Test layout](#test-layout).
+**Tests:** 646 passing (Phases 0–5, 7 and 8). See [Test layout](#test-layout).
 
 ---
 
@@ -63,6 +63,7 @@ Tests are grouped by category. Run one group with `uv run pytest tests/<group>`.
 | `tests/alerts/` | Admin alert list and mark-as-read (BE-API-37/38) | 5 |
 | `tests/connections/` | Database link: PostgreSQL adapter (real `source_db`), MySQL adapter (fake driver), API, syncs, failures and recovery, secrets never exposed, CLI (BE-IMP-07…13, BE-AC-09…11) | 50 |
 | `tests/analytics/` | Analytics views (BE-VIEW-01, 03…07, 09…11) with hand-computed DA-MET numbers, reversals netted out, Lagos-day boundaries, FEFO expiry risk and expired-on-shelf (BE-RULE-09), stockouts (BE-RULE-10), tenancy, the analyst role (reads views, denied base tables), the analytics and dashboard-config APIs (BE-API-20…23, 31), BE-AC-03 and BE-AC-05 | 89 |
+| `tests/seed/` | Seed generator: parameter-file loader and its errors, the pure simulation (determinism, drivers, noise, lead times, shelf life, ordering, panic buying, other waste, DA-SYN-08 calibration), the generator through the real ledger (counts, roles, plan-vs-ledger agreement, no negative batches, determinism), reset and the run-twice guard, the CLI, validation helpers, the three planted stories (BE-SEED-01…05, DA-SYN) | 80 |
 | `tests/imports/` | File import: reading CSV and spreadsheets, mapping and suggestions, row parsing, upload, preview, commit, duplicates (BE-IMP, BE-API-28…30a, BE-AC-08) | 122 |
 | `tests/support/` | Shared helpers, not tests: `factories.py`, `ledger_helpers.py`, `invite_helpers.py`, `email_fakes.py`, `sync_helpers.py`, `import_helpers.py`, `analytics_helpers.py` | — |
 
@@ -373,18 +374,78 @@ Deploying to Render is covered in [`README.md`](./README.md#deploy-on-render).
 - `CREATE OR REPLACE VIEW vw_weekly_use_projection` to read the forecast. Keep the columns `facility_id, item_id, item_name, weekly_use, method`, and fall back to the 8-week average for items without a forecast.
 - Add `vw_recommendations` (BE-VIEW-08), then re-run `provision_analyst_role` in that migration so `analyst_ro` can read the new view.
 
-## Phase 5: Seed generator ⬜
+## Phase 5: Seed generator ✅
 
-- **Placeholder params:** `app/seed/params/item_parameters.csv` (about 45 items) and `region_drivers.csv` (2018 Q1–2024 Q4, indexed so the 2019 average is 1.0).
-- **Generator:**
-  - Week-by-week simulation with a seeded `numpy.random.Generator`.
-  - Demand driven by the drivers, with 15–30% noise.
-  - Over-ordering by 20–50%.
-  - In the Acute Pandemic phase: 2× panic buying and 50% longer lead times.
-  - Expiry tuned to 7–10% overall and about 13% in Theatre, plus 2–4% other waste.
-- **Planted stories (SEED-05):** respiratory stockouts in the Acute Pandemic phase, an expiry pile-up in Recovery, and a theatre surge.
-- **Validation (SEED-03):** events go through the same pure rule functions against in-memory state, then are bulk-inserted with `COPY`.
-- **CLI:** `uv run python -m app.seed.cli --seed 42 --reset`. Deterministic (SEED-04).
+**Command:**
+
+```bash
+uv run python -m app.seed.cli --seed 42 [--reset] [--from 2018-01-01 --to 2024-12-31] [--items N] [--params DIR]
+```
+
+- It uses `DATABASE_URL`.
+- It refuses to run while the demo facility exists, unless `--reset` is given.
+- It prints a summary: events by type, rejections, plan-vs-ledger mismatches, stockouts, expiry rates, other waste, the story checks and the timing.
+
+**Built (`app/seed/`):**
+- **`params/`:** placeholder `item_parameters.csv` and `region_drivers.csv`, with a README for every column.
+  - `item_parameters.csv` has 59 items across all 5 categories and 5 driver groups.
+  - `region_drivers.csv` covers 2018 Q1–2024 Q4, with a `pandemic_phase` column so the official phase dates come from the data file.
+  - The analyst's real files replace these with no code change.
+- **`params.py`:** loader.
+  - Checks columns and the DA-SYN-04/06 ranges, and gives errors naming the file, row and column.
+  - Converts NGN to kobo.
+  - Rescales drivers so their 2019 average is 1.0.
+  - Derives each item's home department: the only department using it, otherwise Pharmacy.
+- **`simulation.py`:** a pure, per-item discrete-event simulation, one `random.Random` demand stream and one ordering stream per (seed, item).
+  - Usage: base × quarterly driver, with DA-SYN-04 noise (Poisson for slow movers).
+  - Weekly review: last 4 weeks' usage, 2 weeks of safety stock, 4 weeks of cover, over-ordered by 20–50%.
+  - Lead time: jittered, clamped to 3–30 days, ×1.5 in Acute.
+  - Expired batches are written off every Monday. Other waste runs at 2–4% of usage.
+  - The model mirrors the ledger's FEFO and expired-stock rules, so every planned event carries the status the ledger must give it.
+  - **DA-SYN-08 calibration:** a bisection over the full timeline finds the share of short-dated deliveries, separately for Theatre and everything else.
+- **`generator.py`:**
+  - Creates the facility (NGA-R01), 5 departments, 3 suppliers, 3 users and the items, all with uuid5 ids from the seed.
+  - Applies the plan through `apply_event` (source `IMPORT`, shared `BalanceCache`, `known_new=True`, `lock=False`), then **commits once**.
+  - Reports any plan-vs-ledger mismatch.
+  - `reset_demo()` deletes only the demo facility's rows in one transaction. It disables and re-enables `trg_stock_event_immutable`, and builds two transient helper indexes, dropped before the commit.
+- **`validation.py`:** SQL checks over `ledger_effective_event`:
+  - expiry rates for drugs and Theatre (DA-SYN-08, ±2 points);
+  - the other-waste rate (DA-SYN-09);
+  - BE-RULE-10 stockout item-days and negative batch balances;
+  - the three planted stories.
+- **`cli.py`:** arguments, the guard, the reset and the summary.
+
+**How the stories are planted (BE-SEED-05):**
+- **Acute respiratory stockouts:** the quarterly surge in demand, plus suppliers rationing respiratory and ICU deliveries to 30–60% during Acute. Each shortfall is logged as a USAGE attempt the ledger rejects with `INSUFFICIENT_STOCK`.
+- **Recovery expiry pile-up:** after an item first runs out in Acute, it is panic-bought at 2× and the store reorders at twice its usual level. Panic stock is dated to last 0.9–1.15× the weeks the hoard would take to use at surge usage, so it is stranded when usage falls in Recovery. Stock-ins carry the note "Emergency purchase (panic buying)".
+- **Theatre surge:** the theatre driver dips in Acute and rises above 1.0 in Recovery.
+
+**Decisions:**
+- Seeded events use `source = IMPORT` and `client_device_id = seed-<seed>`. Stock-ins are logged by the demo admin, and usage and waste by the demo logger.
+- The phase dates are in the drivers file. Placeholders: Pre-Pandemic to 2019 Q4, Acute 2020 Q1–2021 Q2, Recovery 2021 Q3–2022 Q4, Post-Pandemic from 2023 Q1.
+- Stdlib `random`, not numpy, so there's no new dependency.
+- Batch ids come from the ledger (`uuid4`) and are not deterministic. Batch numbers, event ids and every value are.
+- `--items N` picks items round-robin across driver groups.
+- No migration.
+
+**Full run (seed 42, 2018-01-01 to 2024-12-31, 59 items, local Postgres 18):**
+- **Time:** **5 min 5 s** (simulate and calibrate 14.7 s, ledger 286 s).
+- **Events accepted:** STOCK_IN 3,018; USAGE 60,149; WASTE 14,912.
+- **Rejected:** 493, all `INSUFFICIENT_STOCK`. **0** plan-vs-ledger mismatches.
+- **Stockouts:** 589 item-days (BE-RULE-10).
+- **Expiry:** drugs **8.5%**, Theatre **13.0%**. Other waste is 3.1% of usage.
+- **Stories:**
+  - Respiratory stockouts: 0.55/week in Acute (43 days) against 0.26 Pre-Pandemic.
+  - Respiratory and ICU expiry: ₦1.15M/quarter in Recovery (₦3.09M from panic batches), against ₦0.54M Acute and ₦0.63M Pre-Pandemic.
+  - Theatre usage: 408/week in Recovery, against 319 Pre-Pandemic and 203 Acute.
+
+**Regressions fixed:**
+- **Reset scanned `stock_event` once per deleted row.** The `reverses_event_id` and `batch_id` foreign keys only have partial indexes, and a 78k-event reset ran for minutes. Fixed with transient indexes inside the reset transaction: 78k events now delete in about 1.4 s. Test: `test_regression_reset_does_not_scan_stock_event_once_per_deleted_row`.
+- A row-number attribute in the param loader shadowed a method. It was caught by the tests before any commit.
+
+**Open:**
+- About half of the ledger time is `BalanceCache` re-scanning each item's history for every event (O(n) per event). A cache that keeps running totals would cut the full run to about 2 minutes. Not done.
+- A real migration adding plain indexes on `stock_event(reverses_event_id)` and `(batch_id)` would also speed up reversals.
 
 ## Phase 6: AI job ⬜
 

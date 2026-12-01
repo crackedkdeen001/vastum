@@ -1,0 +1,60 @@
+item_code,name,category,base_unit,pack_size,unit_cost_ngn,shelf_life_days,lead_time_days,waste_weight_grams,driver_group,usage_emergency,usage_pharmacy,usage_theatre,usage_maternity,usage_male_ward,usage_cv
+RSP-O2MASK,Oxygen face mask (adult),consumable,piece,50,650,1825,14,45,respiratory,25,0,0,4,15,0.25
+RSP-N95,N95 respirator,consumable,piece,20,1100,1095,21,12,respiratory,20,0,10,5,10,0.25
+RSP-RDT,Rapid respiratory antigen test,reagent,test,25,3500,180,21,25,respiratory,15,0,0,2,8,0.30
+RSP-SALB,Salbutamol nebuliser solution 2.5 mg/2.5 ml,drug,ampoule,20,150,540,10,4,respiratory,40,10,0,0,25,0.25
+RSP-AMOX,Amoxicillin 500 mg capsule,drug,capsule,500,35,730,7,0.7,respiratory,60,250,0,30,90,0.20
+RSP-AZIT,Azithromycin 500 mg tablet,drug,tablet,30,220,730,10,1,respiratory,15,40,0,0,20,0.25
+RSP-PRED,Prednisolone 5 mg tablet,drug,tablet,1000,8,730,7,0.3,respiratory,20,60,0,0,20,0.20
+RSP-CANN,Nasal cannula (adult),consumable,piece,50,450,1825,14,30,respiratory,20,0,0,3,15,0.25
+RSP-VTM,Viral transport medium swab,reagent,tube,50,900,270,21,15,respiratory,10,0,0,0,5,0.30
+RSP-SMASK,Surgical face mask,consumable,piece,50,60,1095,7,4,respiratory,150,80,120,90,100,0.20
+ICU-CEFT,Ceftriaxone 1 g injection,drug,vial,50,900,730,10,10,icu,30,0,10,15,40,0.20
+ICU-ENOX,Enoxaparin 40 mg prefilled syringe,drug,syringe,10,3800,540,14,12,icu,6,0,4,3,10,0.25
+ICU-ETT,Endotracheal tube 7.5,consumable,piece,10,1800,1825,21,25,icu,2,0,6,0,0.5,0.30
+ICU-DEXA,Dexamethasone 4 mg/ml injection,drug,ampoule,50,250,540,10,5,icu,20,0,8,6,15,0.25
+ICU-ADRE,Adrenaline 1 mg/ml injection,drug,ampoule,10,400,540,10,4,icu,8,0,3,1,2,0.30
+ICU-NORA,Noradrenaline 4 mg/4 ml injection,drug,ampoule,10,4500,365,21,5,icu,2,0,1,0,1,0.30
+ICU-MIDA,Midazolam 5 mg/ml injection,drug,ampoule,10,1500,540,14,4,icu,3,0,4,0,1,0.30
+ICU-SUCT,Suction catheter FG14,consumable,piece,100,250,1825,14,10,icu,15,0,6,4,10,0.25
+ICU-OXIM,Pulse oximeter (fingertip),equipment,piece,1,15000,,30,60,icu,0.3,0,0,0,0.2,0.30
+GEN-GLOV,Examination gloves (medium),consumable,pair,100,45,1825,7,8,general_ward,400,50,300,250,350,0.15
+GEN-SYR5,Syringe 5 ml,consumable,piece,100,50,1825,7,6,general_ward,200,20,60,80,180,0.15
+GEN-CANN,IV cannula 20G,consumable,piece,50,220,1825,10,5,general_ward,60,0,30,25,45,0.20
+GEN-GSET,IV giving set,consumable,piece,25,300,1825,10,40,general_ward,50,0,30,25,40,0.20
+GEN-NS1L,Normal saline 0.9% 1 L,drug,bag,12,750,730,7,1050,general_ward,70,0,50,40,60,0.15
+GEN-RL1L,Ringer's lactate 1 L,drug,bag,12,800,730,7,1050,general_ward,30,0,40,35,20,0.20
+GEN-PARA,Paracetamol 500 mg tablet,drug,tablet,1000,5,730,7,0.6,general_ward,150,600,0,120,200,0.15
+GEN-METR,Metronidazole 500 mg/100 ml infusion,drug,bottle,24,650,730,10,120,general_ward,15,0,10,20,20,0.20
+GEN-ARTL,Artemether-lumefantrine 80/480 mg course,drug,course,30,1500,730,14,15,general_ward,15,50,0,5,15,0.25
+GEN-GAUZ,Gauze swabs 10 x 10 cm,consumable,pack,100,120,1825,7,10,general_ward,60,0,80,70,60,0.15
+GEN-FOLY,Foley urinary catheter 16 Fr,consumable,piece,10,450,1825,14,20,general_ward,6,0,8,6,10,0.25
+GEN-UBAG,Urine bag 2 L,consumable,piece,50,250,1825,10,60,general_ward,6,0,8,6,10,0.25
+GEN-MRDT,Malaria rapid diagnostic test,reagent,test,25,450,365,14,10,general_ward,60,20,0,15,40,0.20
+GEN-OXYT,Oxytocin 10 IU injection,drug,ampoule,50,300,365,14,4,general_ward,0,0,8,40,0,0.20
+GEN-MGSO,Magnesium sulphate 50% 10 ml,drug,ampoule,10,600,730,14,15,general_ward,2,0,0,8,0,0.30
+GEN-CORD,Umbilical cord clamp,consumable,piece,100,40,1825,14,2,general_ward,0,0,0,35,0,0.20
+GEN-SANI,Hand sanitiser 500 ml,other,bottle,12,2000,730,7,550,general_ward,6,3,5,5,6,0.20
+GEN-SHRP,Sharps container 5 L,other,piece,20,1500,,14,400,general_ward,3,1,3,2,3,0.25
+GEN-WBND,Patient ID wristband,other,piece,100,80,,14,2,general_ward,30,0,0,25,15,0.20
+GEN-THRM,Digital thermometer,equipment,piece,10,2500,,21,40,general_ward,0.5,0.3,0,0.4,0.5,0.30
+THR-PROP,Propofol 1% 20 ml,drug,ampoule,5,2200,540,14,35,theatre,0,0,20,0,0,0.20
+THR-BUPI,Bupivacaine 0.5% heavy spinal 4 ml,drug,ampoule,10,1800,540,14,8,theatre,0,0,22,0,0,0.20
+THR-SUXA,Suxamethonium 100 mg/2 ml injection,drug,ampoule,10,900,365,21,5,theatre,0,0,6,0,0,0.25
+THR-CEFU,Cefuroxime 1.5 g injection,drug,vial,10,2500,730,14,10,theatre,0,0,18,0,0,0.20
+THR-TXA,Tranexamic acid 500 mg/5 ml injection,drug,ampoule,10,700,730,14,6,theatre,0,0,10,0,0,0.25
+THR-SGLV,Sterile surgical gloves size 7.5,consumable,pair,50,450,1825,14,25,theatre,0,0,120,0,0,0.15
+THR-VICR,Absorbable suture 2-0,consumable,piece,12,3800,1095,21,10,theatre,0,0,25,0,0,0.20
+THR-BLAD,Surgical blade No. 22,consumable,piece,100,90,1825,14,3,theatre,0,0,30,0,0,0.20
+THR-GOWN,Disposable surgical gown,consumable,piece,20,2500,1095,14,180,theatre,0,0,40,0,0,0.20
+THR-DRPE,Surgical drape pack,consumable,pack,10,5500,1095,21,450,theatre,0,0,15,0,0,0.20
+THR-DIAT,Diathermy pencil,consumable,piece,25,3500,1095,21,40,theatre,0,0,8,0,0,0.25
+THR-SPIN,Spinal needle 25G,consumable,piece,25,900,1095,21,5,theatre,0,0,12,0,0,0.25
+THR-ANTI,Blood grouping antisera set,reagent,set,1,9000,180,21,60,theatre,0,0,0.6,0,0,0.30
+CHR-METF,Metformin 500 mg tablet,drug,tablet,1000,6,730,7,0.6,chronic,0,700,0,0,60,0.15
+CHR-AMLO,Amlodipine 5 mg tablet,drug,tablet,1000,8,730,7,0.3,chronic,0,600,0,0,50,0.15
+CHR-LISI,Lisinopril 10 mg tablet,drug,tablet,1000,12,730,7,0.3,chronic,0,350,0,0,30,0.15
+CHR-INSG,Insulin glargine 100 IU/ml pen,drug,pen,5,9500,365,21,60,chronic,0,15,0,0,4,0.20
+CHR-ISYR,Insulin syringe 1 ml,consumable,piece,100,70,1825,10,3,chronic,0,60,0,0,20,0.20
+CHR-GLST,Blood glucose test strip,reagent,strip,50,180,365,14,1,chronic,40,30,5,15,40,0.20
+CHR-HBA1,HbA1c test cartridge,reagent,test,20,4200,180,30,20,chronic,0,12,0,0,2,0.25
