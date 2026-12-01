@@ -99,7 +99,11 @@ class Drivers:
         return date(y, 12, 31) if q == 4 else date(y, 3 * q + 1, 1) - timedelta(days=1)
 
     def _quarter(self, day: date) -> QuarterDriver:
+        """The day's quarter. After the file's last quarter (the official data ends in
+        2024 Q4) its values and phase carry forward, so the demo ledger can run to today."""
         key = (day.year, (day.month - 1) // 3 + 1)
+        if key > self.last_quarter:
+            return self.quarters[self.last_quarter]
         try:
             return self.quarters[key]
         except KeyError:

@@ -417,10 +417,10 @@ def select_items(items: list[ItemParam], limit: int | None) -> list[ItemParam]:
 def _check_range(params: Params, start: date, end: date) -> None:
     if end < start:
         raise ValueError(f"end {end} is before start {start}")
-    first, last = params.drivers.first_day, params.drivers.last_day
-    if start < first or end > last:
-        raise ValueError(f"range {start} to {end} is outside the region drivers "
-                         f"({first} to {last}); the drivers file must cover every quarter")
+    first = params.drivers.first_day
+    if start < first:
+        raise ValueError(f"range {start} to {end} starts before the region drivers "
+                         f"({first}); quarters after the file's last one reuse it")
 
 
 def _run(params: Params, seed: int, start: date, end: date, items: list[ItemParam],

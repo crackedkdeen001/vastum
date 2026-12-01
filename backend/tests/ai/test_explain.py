@@ -160,3 +160,18 @@ def test_be_ai_06_templates_fit_the_limits_and_pass_the_number_check(item):
     # Assert
     assert 0 < len(title) <= 80 and 0 < len(explanation) <= 300
     assert check_reply(reply(title, explanation), item) == (title, explanation)
+
+
+def test_regression_gemini_request_has_no_thinking_budget():
+    # Bug (found on the first live call): current Gemini models refuse thinking_budget=0
+    # with 400 INVALID_ARGUMENT, so every explanation fell back to the template.
+    # Arrange
+    from app.services.ai.explain import gemini_config
+
+    # Act
+    config = gemini_config()
+
+    # Assert
+    assert config.thinking_config is None
+    assert config.response_mime_type == "application/json"
+    assert set(config.response_schema["required"]) == {"title", "explanation"}

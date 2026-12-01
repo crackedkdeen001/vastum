@@ -283,3 +283,24 @@ def test_da_syn_load_params_missing_file_gives_clear_error(tmp_path):
     # Act / Assert
     with pytest.raises(ParamError, match="item_parameters.csv"):
         load_params(tmp_path)
+
+
+def test_be_seed_02_quarters_after_the_driver_file_carry_its_last_quarter_forward():
+    # Arrange: the official data (and so the drivers file) ends in 2024 Q4; the demo
+    # ledger runs up to yesterday
+    drivers = load_drivers(PARAMS_DIR / "region_drivers.csv")
+    last = date(2024, 12, 31)
+
+    # Act / Assert
+    for later in (date(2025, 1, 1), date(2026, 11, 30)):
+        assert drivers.phase(later) == drivers.phase(last) == "Post-Pandemic"
+        assert all(drivers.index(g, later) == drivers.index(g, last) for g in DRIVER_GROUPS)
+
+
+def test_be_seed_02_days_before_the_driver_file_are_still_refused():
+    # Arrange
+    drivers = load_drivers(PARAMS_DIR / "region_drivers.csv")
+
+    # Act / Assert
+    with pytest.raises(ParamError, match="2017 Q4"):
+        drivers.phase(date(2017, 12, 31))

@@ -33,7 +33,7 @@ class Settings(BaseSettings):
     enable_scheduler: bool = True
     jwt_secret: str = "dev-only-change-me"
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
     # BE-AI-06 free-tier protection: calls per AI run, spacing between calls, timeout each.
     gemini_max_calls_per_run: int = 20
     gemini_min_interval_seconds: float = 4.0

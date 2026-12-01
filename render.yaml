@@ -40,9 +40,9 @@ services:
       - key: GEMINI_API_KEY
         sync: false
       - key: GEMINI_MODEL
-        value: gemini-2.5-flash
+        value: gemini-3.5-flash-lite
       - key: AI_AS_OF_DATE
-        sync: false                    # 2024-12-31 for the seeded demo ledger; blank = today
+        sync: false                    # blank = today (the demo ledger is seeded up to yesterday)
       - key: DASHBOARD_EMBED_URL
         sync: false
       - key: ANALYST_DB_PASSWORD

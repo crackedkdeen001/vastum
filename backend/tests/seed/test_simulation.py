@@ -6,6 +6,7 @@ import random
 import statistics
 import uuid
 from datetime import date
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -27,6 +28,7 @@ from app.seed.simulation import (
 )
 
 PARAMS = load_params()
+LAGOS = ZoneInfo("Africa/Lagos")
 KNOBS = Knobs(0.1, 0.1)
 ITEMS = {i.code: i for i in PARAMS.items}
 
@@ -303,6 +305,18 @@ def test_da_syn_08_calibration_hits_the_expiry_targets_on_the_full_timeline():
     assert EXPIRY_TARGET_THEATRE == pytest.approx(0.13)
     assert 0.05 <= drug <= 0.12
     assert 0.11 <= theatre <= 0.15
+
+
+def test_be_seed_02_ranges_after_the_driver_file_use_its_last_quarter():
+    # Arrange: a fortnight in 2026, after the drivers file's last quarter (2024 Q4)
+
+    # Act
+    plan = simulate(PARAMS, seed=1, start=date(2026, 3, 2), end=date(2026, 3, 15),
+                    items=_pick("GEN-GLOV"), knobs=KNOBS)
+
+    # Assert
+    days = {e.occurred_at.astimezone(LAGOS).date() for e in plan.events}
+    assert days and min(days) >= date(2026, 3, 2) and max(days) <= date(2026, 3, 15)
 
 
 def test_be_seed_02_range_outside_the_driver_file_is_refused():
