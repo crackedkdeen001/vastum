@@ -11,5 +11,5 @@ export function useDepartments() {
 
 export function useDeptMap(): Map<string, DepartmentOut> {
   const { data } = useDepartments()
-  return new Map((data?.items ?? []).map(d => [d.id, d]))
+  return new Map((data?.data ?? []).map(d => [d.id, d]))
 }

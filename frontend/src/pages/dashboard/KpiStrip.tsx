@@ -22,8 +22,9 @@ function fmtValue(m: KpiMetric): string {
 }
 
 function changeLabel(m: KpiMetric) {
+  if (m.changePct === 0) return { text: '— vs last period', isGood: true }
   const isGood = m.betterWhenDown ? m.changePct < 0 : m.changePct > 0
-  const arrow = m.changePct >= 0 ? '▲' : '▼'
+  const arrow = m.changePct > 0 ? '▲' : '▼'
   const pct   = `${Math.abs(m.changePct * 100).toFixed(0)}%`
   return { text: `${arrow} ${pct} vs last period`, isGood }
 }

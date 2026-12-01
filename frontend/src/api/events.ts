@@ -78,6 +78,8 @@ const DELTA: Record<EventType, number> = {
   STOCK_IN: 1, USAGE: -1, WASTE: -1, COUNT_ADJUST: 1, TRANSFER: -1, REVERSAL: 1,
 }
 
+interface EventsOut { events: EventOut[] }
+
 export const eventsApi = {
   create: (body: EventIn): Promise<EventOut> => {
     if (DEMO) return Promise.resolve({
@@ -93,18 +95,18 @@ export const eventsApi = {
       status: 'ACCEPTED', reject_reason: null, warnings: [], clock_skew: false,
       waste_value_kobo: null,
     })
-    return api.post<EventOut>('/events', body)
+    return api.post<EventsOut>('/events', body).then(r => r.events[0])
   },
 
   list: (params?: EventListParams): Promise<CursorPage<EventOut>> => {
     if (DEMO) {
-      let evs = DEMO_EVENTS.items as EventOut[]
+      let evs = DEMO_EVENTS.data as EventOut[]
       if (params?.type)   evs = evs.filter(e => e.type === params.type)
       if (params?.from)   evs = evs.filter(e => e.occurred_at >= params.from!)
       if (params?.to)     evs = evs.filter(e => e.occurred_at <= params.to! + 'T23:59:59Z')
       if (params?.item_id) evs = evs.filter(e => e.item_id === params.item_id)
       const page = evs.slice(0, params?.limit ?? 50)
-      return Promise.resolve({ items: page, next_cursor: null })
+      return Promise.resolve({ data: page, next_cursor: null })
     }
     const qs = new URLSearchParams()
     if (params?.item_id)       qs.set('item_id', params.item_id)
@@ -129,7 +131,7 @@ export const eventsApi = {
 
   reverse: (eventId: string, note: string): Promise<EventOut> => {
     if (DEMO) {
-      const original = (DEMO_EVENTS.items as EventOut[]).find(e => e.id === eventId)
+      const original = (DEMO_EVENTS.data as EventOut[]).find(e => e.id === eventId)
       return Promise.resolve({
         id: `ev-rev-${Date.now()}`, facility_id: 'facility-vastum-demo',
         type: 'REVERSAL', item_id: original?.item_id ?? '',

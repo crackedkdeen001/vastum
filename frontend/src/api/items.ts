@@ -65,13 +65,13 @@ export interface ItemListParams {
 export const itemsApi = {
   list: (params?: ItemListParams): Promise<CursorPage<ItemOut>> => {
     if (DEMO) {
-      let items = DEMO_ITEMS.items as ItemOut[]
+      let items = DEMO_ITEMS.data as ItemOut[]
       if (params?.category) items = items.filter(it => it.category === params.category)
       if (params?.search) {
         const q = params.search.toLowerCase()
         items = items.filter(it => it.name.toLowerCase().includes(q))
       }
-      return Promise.resolve({ items, next_cursor: null })
+      return Promise.resolve({ data: items, next_cursor: null })
     }
     const qs = new URLSearchParams()
     if (params?.search)   qs.set('search', params.search)
@@ -95,7 +95,7 @@ export const itemsApi = {
   },
   patch: (rowId: string, body: ItemPatch): Promise<ItemOut> => {
     if (DEMO) {
-      const existing = (DEMO_ITEMS.items as ItemOut[]).find(it => it.id === rowId) ?? DEMO_ITEMS.items[0] as ItemOut
+      const existing = (DEMO_ITEMS.data as ItemOut[]).find(it => it.id === rowId) ?? DEMO_ITEMS.data[0] as ItemOut
       return Promise.resolve({ ...existing, ...body, updated_at: new Date().toISOString() })
     }
     return api.patch<ItemOut>(`/items/${rowId}`, body)

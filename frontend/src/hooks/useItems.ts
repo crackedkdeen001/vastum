@@ -11,5 +11,5 @@ export function useItems(limit = 200) {
 
 export function useItemMap(): Map<string, ItemOut> {
   const { data } = useItems()
-  return new Map((data?.items ?? []).map(it => [it.id, it]))
+  return new Map((data?.data ?? []).map(it => [it.id, it]))
 }

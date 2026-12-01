@@ -48,7 +48,7 @@ export const departmentsApi = {
   },
   patch: (rowId: string, body: DepartmentPatch): Promise<DepartmentOut> => {
     if (DEMO) {
-      const existing = DEMO_DEPARTMENTS.items.find(d => d.id === rowId) ?? DEMO_DEPARTMENTS.items[0]
+      const existing = DEMO_DEPARTMENTS.data.find(d => d.id === rowId) ?? DEMO_DEPARTMENTS.data[0]
       return Promise.resolve({ ...existing, ...body, updated_at: new Date().toISOString() })
     }
     return api.patch<DepartmentOut>(`/departments/${rowId}`, body)

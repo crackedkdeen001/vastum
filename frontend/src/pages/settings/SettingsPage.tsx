@@ -73,11 +73,11 @@ function DepartmentsTab() {
         </div>
       )}
 
-      {!(data?.items?.length) ? (
+      {!(data?.data?.length) ? (
         <EmptyState heading="No departments" description="Add your first department to get started." />
       ) : (
         <ul className="space-y-2">
-          {(data?.items ?? []).map(d => (
+          {(data?.data ?? []).map(d => (
             <li key={d.id} className="flex items-center justify-between gap-4 rounded-xl border border-border px-4 py-3">
               <div>
                 <p className={cn('text-sm font-medium', d.is_active ? 'text-ink' : 'text-text-muted line-through')}>
@@ -164,11 +164,11 @@ function SuppliersTab() {
         </div>
       )}
 
-      {!(data?.items?.length) ? (
+      {!(data?.data?.length) ? (
         <EmptyState heading="No suppliers" description="Add your first supplier." />
       ) : (
         <ul className="space-y-2">
-          {(data?.items ?? []).map(s => (
+          {(data?.data ?? []).map(s => (
             <li key={s.id} className="flex items-center justify-between gap-4 rounded-xl border border-border px-4 py-3">
               <div>
                 <p className={cn('text-sm font-medium', s.is_active ? 'text-ink' : 'text-text-muted line-through')}>
@@ -281,7 +281,7 @@ function ItemsTab() {
         </div>
       )}
 
-      {!(data?.items?.length) ? (
+      {!(data?.data?.length) ? (
         <EmptyState heading="No items" description='Add items here or use "Import" to upload in bulk.' />
       ) : (
         <div className="overflow-hidden rounded-xl border border-border">
@@ -296,7 +296,7 @@ function ItemsTab() {
               </tr>
             </thead>
             <tbody>
-              {(data?.items ?? []).map(it => (
+              {(data?.data ?? []).map(it => (
                 <tr key={it.id} className="border-b border-divider-subtle last:border-0 hover:bg-surface/50 transition-colors">
                   <td className={cn('px-4 py-3 font-medium', it.is_active ? 'text-ink' : 'text-text-muted line-through')}>
                     {it.name}
