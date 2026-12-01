@@ -19,10 +19,10 @@ async def make_facility(db: AsyncSession, name: str = "Test Hospital") -> Facili
 
 async def make_user(db: AsyncSession, facility: Facility, role: str = "admin", *,
               email: str | None = None, password: str = DEFAULT_PASSWORD,
-              is_active: bool = True) -> User:
+              is_active: bool = True, full_name: str | None = None) -> User:
     user = User(
         facility_id=facility.id,
-        full_name=f"{role.title()} User",
+        full_name=full_name or f"{role.title()} User",
         email=email or f"{role}-{uuid.uuid4().hex[:8]}@example.com",
         password_hash=hash_password(password),
         role=role,
