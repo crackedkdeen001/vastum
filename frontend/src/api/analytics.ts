@@ -117,7 +117,7 @@ const DEMO_WASTE_DEPT: WasteOut = {
 }
 
 const DEMO_TREND: TrendOut = {
-  from: '2025-12-01', to: '2026-11-30', interval: 'MONTH',
+  from: '2025-12-01', to: '2026-11-30', interval: 'month',
   data: [
     { period: '2025-12-01', spend_kobo: 28_500_000_000, waste_value_kobo: 920_000_000 },
     { period: '2026-01-01', spend_kobo: 30_200_000_000, waste_value_kobo: 880_000_000 },
