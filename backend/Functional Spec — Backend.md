@@ -130,10 +130,10 @@ All paths are under /api/v1. All endpoints except auth require a bearer access t
 
 | ID | Method and path | Request | Response | Roles |
 | --- | --- | --- | --- | --- |
-| BE-API-20 | GET /analytics/summary | from, to | M1 waste\_value\_kobo, M2 waste\_rate, M3 expiry\_loss\_kobo, M4 stockout\_events, total\_spend\_kobo, items\_near\_expiry, items\_below\_reorder | All |
-| BE-API-21 | GET /analytics/waste | from, to, group\_by (item, category, department, reason, month) | Rows of { key, label, quantity, value\_kobo } | All |
-| BE-API-22 | GET /analytics/trend | from, to, interval (week, month) | Rows of { period, spend\_kobo, waste\_value\_kobo } | All |
-| BE-API-23 | GET /analytics/expiry-risk | days (30, 60, 90) | Per batch: item, expiry\_date, on\_hand, projected\_use\_before\_expiry, at\_risk\_qty, at\_risk\_value\_kobo | All |
+| BE-API-20 | GET /analytics/summary | from, to (inclusive Africa/Lagos dates, both required; from after to is VALIDATION\_ERROR) | from, to, M1 waste\_value\_kobo, M2 waste\_rate (a fraction 0–1: waste ÷ (usage + waste) value; 0 when nothing was consumed), usage\_value\_kobo, M3 expiry\_loss\_kobo, M4 stockout\_events, total\_spend\_kobo, items\_near\_expiry, items\_below\_reorder. The last two are current figures, not for the period. An empty period returns zeros. Change vs the previous period is computed by the client from two calls | All |
+| BE-API-21 | GET /analytics/waste | from, to, group\_by (item, category, department, reason, month) | group\_by, from, to and rows of { key, label, quantity, value\_kobo }: largest value first (month: chronological, key YYYY-MM, label e.g. "Mar 2024"). Waste with no department has key null and label "No department" | All |
+| BE-API-22 | GET /analytics/trend | from, to, interval (week, month) | interval, from, to and one row per period (zeros included) of { period (first day: Monday for weeks), spend\_kobo, waste\_value\_kobo }. Only events within from–to count, so the first and last periods may be partial. At most 1,000 periods (VALIDATION\_ERROR otherwise) | All |
+| BE-API-23 | GET /analytics/expiry-risk | days (30, 60 or 90; default 30) | days, total\_at\_risk\_value\_kobo and, per batch from vw\_expiry\_risk with days\_to\_expiry ≤ days (expired-on-shelf included), earliest expiry first: item, expiry\_date, days\_to\_expiry, is\_expired, on\_hand, unit\_cost\_kobo, projected\_use\_before\_expiry, at\_risk\_qty, at\_risk\_value\_kobo | All |
 | BE-API-24 | GET /forecasts | item\_id | Weekly forecast rows + last 12 weeks of actual usage | All |
 | BE-API-25 | GET /recommendations | status | Recommendation list (BE-DM-10) | All |
 | BE-API-26 | PATCH /recommendations/{id} | status (DONE, DISMISSED) | recommendation | Admin |
@@ -142,7 +142,7 @@ All paths are under /api/v1. All endpoints except auth require a bearer access t
 | BE-API-29 | POST /imports/{id}/preview | column\_mapping | Exact dry run of every row, rolled back: totals (valid, invalid, duplicate, warned), the first 50 row results, and the items, departments and suppliers that would be created. Saves the mapping and sets status PREVIEWED. Nothing is written | Admin |
 | BE-API-30 | POST /imports/{id}/commit | — | import\_job with rows\_imported, rows\_rejected, rows\_duplicate, rows\_warned, errors, warnings. Requires a preview first (409 otherwise). Committing a COMPLETED job returns its report unchanged; a FAILED job can be committed again | Admin |
 | BE-API-30a | GET /imports/{id} | — | import\_job (the report, without the file) | Admin |
-| BE-API-31 | GET /config/dashboard | — | { embed\_url } for the analyst dashboard | All |
+| BE-API-31 | GET /config/dashboard | — | { embed\_url } for the analyst dashboard (from DASHBOARD\_EMBED\_URL; null when unset) | All |
 | BE-API-37 | GET /alerts | Filters: is\_read (bool), type. Paginated, newest first | Alert list (BE-DM-11) | Admin |
 | BE-API-38 | PATCH /alerts/{id} | is\_read | alert | Admin |
 
@@ -201,22 +201,24 @@ Clients push events they logged offline, then pull everything that changed since
 
 ## BE-VIEW. Analytics views (shared with the data analyst)
 
-Read-only database views that both the API (BE-API-20–23) and the analyst's dashboard read, so numbers always match. Formulas must follow the Data Analysis spec (DA-MET). The analyst gets a read-only database user that can see these views only.
+Read-only database views that both the API (BE-API-20–23) and the analyst's dashboard read, so numbers always match: the API queries the views only. Formulas must follow the Data Analysis spec (DA-MET). Every view uses ACCEPTED events with reversals netted out (a reversed event and its REVERSAL both drop out), carries facility\_id, and reports Africa/Lagos dates. The analyst gets a read-only database user, analyst\_ro, that can see these views only: it is created when ANALYST\_DB\_PASSWORD is set (LOGIN, read-only by default, SELECT on every vw\_\* view, no grant on any table). If the app's database user cannot create roles (e.g. managed Postgres), the migration logs a warning and carries on; the role is then created by hand and the grants re-run.
 
 | ID | View | One row per | Columns |
 | --- | --- | --- | --- |
-| BE-VIEW-01 | vw\_event\_valued | accepted stock event | event fields + item name, category, department name, batch expiry, unit\_cost\_kobo, value\_kobo, signed\_qty, lagos\_date |
+| BE-VIEW-01 | vw\_event\_valued | accepted stock event | event fields + item name, category, department name, batch expiry, unit\_cost\_kobo, value\_kobo, signed\_qty, lagos\_date. Events without a batch (TRANSFER, zero-difference counts) have value\_kobo null |
 | BE-VIEW-02 | vw\_stock\_on\_hand | batch | item, batch, expiry\_date, on\_hand, value\_kobo, days\_to\_expiry |
-| BE-VIEW-03 | vw\_spend\_monthly | item × department × month | spend\_kobo, usage\_qty, waste\_qty, waste\_value\_kobo |
+| BE-VIEW-03 | vw\_spend\_monthly | item × department × month | spend\_kobo, usage\_qty, usage\_value\_kobo, waste\_qty, waste\_value\_kobo |
 | BE-VIEW-04 | vw\_waste\_detail | WASTE event | item, category, department, reason, quantity, value\_kobo, weight\_grams, lagos\_date |
-| BE-VIEW-05 | vw\_usage\_weekly | item × week | usage\_qty (input to forecasting) |
-| BE-VIEW-06 | vw\_expiry\_risk | batch with on\_hand > 0 | projected\_use\_before\_expiry, at\_risk\_qty, at\_risk\_value\_kobo |
-| BE-VIEW-07 | vw\_stockouts | item × day | stockout flag per BE-RULE-10 |
-| BE-VIEW-08 | vw\_recommendations | recommendation | all fields + item name, department name |
+| BE-VIEW-05 | vw\_usage\_weekly | item × week | usage\_qty (input to forecasting). Weeks start on Monday; the series is dense (zero weeks included) from the week of the item's first event to the current week |
+| BE-VIEW-06 | vw\_expiry\_risk | batch with on\_hand > 0 and an expiry date | projected\_use\_before\_expiry, at\_risk\_qty, at\_risk\_value\_kobo, days\_to\_expiry, is\_expired, weekly\_use. Projected demand up to a batch's expiry is floor(weekly use × max(days\_to\_expiry, 0) ÷ 7), consumed by the item's batches in FEFO order; expired-on-shelf stock is fully at risk (BE-RULE-09). Weekly use comes from vw\_weekly\_use\_projection |
+| BE-VIEW-07 | vw\_stockouts | item × day with a stockout | rejected\_usage, reached\_zero (per BE-RULE-10: an outflow leaving the item's running on-hand, in occurred\_at order, at or below 0), and the department of the day's first triggering event |
+| BE-VIEW-08 | vw\_recommendations | recommendation | all fields + item name, department name (built with the recommendation table, BE-AI) |
+| BE-VIEW-10 | vw\_weekly\_use\_projection | item | weekly\_use and method. Until forecasts exist: USAGE in the last 8 complete weeks ÷ 8 (method AVG\_LAST\_8\_WEEKS). BE-AI-01 replaces it with the forecast |
+| BE-VIEW-11 | vw\_item\_stock | item | on\_hand, value\_kobo, earliest\_expiry, reorder\_level, is\_active, below\_reorder (active items with on\_hand ≤ reorder\_level; DA-MET-07) |
 
 | ID | View | One row per | Columns |
 | --- | --- | --- | --- |
-| BE-VIEW-09 | vw\_facility\_quarterly | item category × department × calendar quarter | system\_code, year\_quarter (format "2020 Q2", matching the official date table), usage\_qty, waste\_qty, waste\_value, spend, stockout\_days. Lets the dashboard join app data to the official health\_performance rows on system\_code + year\_quarter |
+| BE-VIEW-09 | vw\_facility\_quarterly | item category × department × calendar quarter | system\_code, year\_quarter (format "2020 Q2", matching the official date table), quarter\_start, usage\_qty, waste\_qty, waste\_value\_kobo, spend\_kobo, stockout\_days (item-days from vw\_stockouts, counted in the department of the triggering event). Lets the dashboard join app data to the official health\_performance rows on system\_code + year\_quarter |
 
 The official dataset itself is loaded by the analyst straight into the dashboard tool; the backend does not store it in MVP.
 
