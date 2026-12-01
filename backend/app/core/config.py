@@ -1,6 +1,7 @@
 import json
+from datetime import date
 from functools import lru_cache
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -33,6 +34,15 @@ class Settings(BaseSettings):
     jwt_secret: str = "dev-only-change-me"
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.5-flash"
+    # BE-AI-06 free-tier protection: calls per AI run, spacing between calls, timeout each.
+    gemini_max_calls_per_run: int = 20
+    gemini_min_interval_seconds: float = 4.0
+    gemini_timeout_seconds: float = 10.0
+    # BE-AI-01: "ses" (simple exponential smoothing) or "holt" (adds a trend) until the
+    # analyst's DA-MOD settings arrive.
+    ai_forecast_method: Literal["ses", "holt"] = "ses"
+    # Run the AI as of this Lagos date instead of today (the demo ledger ends 2024-12-31).
+    ai_as_of_date: date | None = None
     dashboard_embed_url: str = ""
     analyst_db_password: str = ""
     connection_encryption_key: str = ""
@@ -43,6 +53,11 @@ class Settings(BaseSettings):
     # Fernet key for secrets at rest (invite link tokens in the outbox). If unset, one
     # is derived from JWT_SECRET so development works without extra setup.
     app_encryption_key: str = ""
+
+    @field_validator("ai_as_of_date", mode="before")
+    @classmethod
+    def _blank_date(cls, v: Any) -> Any:
+        return None if isinstance(v, str) and not v.strip() else v
 
     @field_validator("cors_origins", mode="before")
     @classmethod

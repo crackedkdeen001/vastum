@@ -30,6 +30,7 @@ from app.models.catalogue import Department, Item, Supplier
 from app.models.event import StockEvent
 from app.schemas.events import BulkResult, EventIn
 from app.services.ledger import Actor, apply_event, stock_on_hand
+from app.services.recommendations import open_recommendations
 
 log = logging.getLogger("app.sync")
 
@@ -183,7 +184,8 @@ async def pull(db: AsyncSession, facility_id: uuid.UUID, since: str | None,
         return {**grouped, "stock_snapshot": None, "batch_snapshot": None,
                 "recommendations": None, "cursor": next_cursor, "next_cursor": next_cursor}
     final = Cursor(ps=cursor.ss, pq=max(cursor.hw, cursor.pq))
-    return {**grouped, **await _snapshots(db, facility_id), "recommendations": [],
+    return {**grouped, **await _snapshots(db, facility_id),
+            "recommendations": await open_recommendations(db, facility_id),
             "cursor": final.encode(), "next_cursor": None}
 
 

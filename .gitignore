@@ -222,3 +222,5 @@ __marimo__/
 
 # Vastum
 backend/uploads/
+backend/import-speedup-notes.txt
+.claude/

@@ -14,14 +14,14 @@ _Last updated: 2026-12-01_
 | 2 | Ledger: batches, stock events, rules, stock API | BE-DM-06/07 · BE-RULE-01…06, 08 · BE-API-10…15 · BE-VIEW-02 | ✅ Done (committed on `backend/phase-2`, not pushed) |
 | 2b | Invites by email (Resend) with outbox, retries and backoff | BE-API-05, 05a–c · BE-DM-15/16 · BE-MAIL-01…08 | ✅ Done (branch `backend/phase-2b`, not committed) |
 | 3 | Offline sync: push, pull, late events, clock skew, alerts | BE-SYNC-01…07 · BE-RULE-07 · BE-AUTH-04 · BE-DM-11 · BE-API-37/38 | ✅ Done (branch `backend/phase-3`, not committed) |
-| 4 | Analytics views and API, analyst read-only role | BE-VIEW-01…07, 09…11 · BE-API-20…23, 31 · BE-RULE-09, 10 · BE-AC-03, 05 | ✅ Done (merged, PR #14) |
-| 5 | Seed generator (placeholder DA-SYN params) | BE-SEED-01…05 | ✅ Done (branch `backend/phase-5`) |
-| 6 | AI job: forecasts, recommendations, Gemini text | BE-AI-01…07 · BE-API-24…27 | ⬜ To do |
+| 4 | Analytics views and API, analyst read-only role | BE-VIEW-01…07, 09…11 · BE-API-20…23, 31 · BE-RULE-09, 10 · BE-AC-03, 05 | ✅ Done ([PR #14](https://github.com/crackedkdeen001/vastum/pull/14)) |
+| 5 | Seed generator (placeholder DA-SYN params) | BE-SEED-01…05 | ✅ Done ([PR #15](https://github.com/crackedkdeen001/vastum/pull/15)) |
+| 6 | AI job: forecasts, recommendations, Gemini text | BE-AI-01…08 · BE-API-24…27, 39 · BE-DM-09, 10, 17 · BE-VIEW-08, 10 · BE-AC-06 | ✅ Done (branch `backend/phase-6`) |
 | 7 | File import (CSV / spreadsheet) | BE-IMP-01…06 · BE-API-28…30, 30a · BE-DM-08 | ✅ Done (branch `backend/phase-7`) |
 | 8 | Direct database link (PostgreSQL / MySQL, scheduled sync) | BE-DM-13/14 · BE-IMP-07…13 · BE-API-32…36 · BE-AC-09…11 | ✅ Done (branch `backend/phase-8`, not committed) |
 | 9 | Acceptance pass | BE-AC-01…11 | ⬜ To do |
 
-**Tests:** 646 passing (Phases 0–5, 7 and 8). See [Test layout](#test-layout).
+**Tests:** 727 passing (Phases 0–8). See [Test layout](#test-layout).
 
 ---
 
@@ -64,8 +64,9 @@ Tests are grouped by category. Run one group with `uv run pytest tests/<group>`.
 | `tests/connections/` | Database link: PostgreSQL adapter (real `source_db`), MySQL adapter (fake driver), API, syncs, failures and recovery, secrets never exposed, CLI (BE-IMP-07…13, BE-AC-09…11) | 50 |
 | `tests/analytics/` | Analytics views (BE-VIEW-01, 03…07, 09…11) with hand-computed DA-MET numbers, reversals netted out, Lagos-day boundaries, FEFO expiry risk and expired-on-shelf (BE-RULE-09), stockouts (BE-RULE-10), tenancy, the analyst role (reads views, denied base tables), the analytics and dashboard-config APIs (BE-API-20…23, 31), BE-AC-03 and BE-AC-05 | 89 |
 | `tests/seed/` | Seed generator: parameter-file loader and its errors, the pure simulation (determinism, drivers, noise, lead times, shelf life, ordering, panic buying, other waste, DA-SYN-08 calibration), the generator through the real ledger (counts, roles, plan-vs-ledger agreement, no negative batches, determinism), reset and the run-twice guard, the CLI, validation helpers, the three planted stories (BE-SEED-01…05, DA-SYN) | 80 |
+| `tests/ai/` | AI job: forecast methods, the four rules with hand-computed numbers, the explanation guard and call cap (fake model), the job (de-duplication, 7-day cooldown, as-of date, job record, failures, tenancy, agreement with `vw_expiry_risk`), the forecast, recommendation and AI-run APIs, the sync pull's recommendations, the nightly schedule and CLI (BE-AI-01…08, BE-API-24…27, 39, BE-AC-06) | 81 |
 | `tests/imports/` | File import: reading CSV and spreadsheets, mapping and suggestions, row parsing, upload, preview, commit, duplicates (BE-IMP, BE-API-28…30a, BE-AC-08) | 122 |
-| `tests/support/` | Shared helpers, not tests: `factories.py`, `ledger_helpers.py`, `invite_helpers.py`, `email_fakes.py`, `sync_helpers.py`, `import_helpers.py`, `analytics_helpers.py` | — |
+| `tests/support/` | Shared helpers, not tests: `factories.py`, `ledger_helpers.py`, `invite_helpers.py`, `sync_helpers.py`, `import_helpers.py`, `analytics_helpers.py`, `ai_helpers.py` | — |
 
 New tests go in the folder for their category. Regression tests are named `test_regression_*` and sit next to the feature they guard.
 
@@ -447,17 +448,41 @@ uv run python -m app.seed.cli --seed 42 [--reset] [--from 2018-01-01 --to 2024-1
 - About half of the ledger time is `BalanceCache` re-scanning each item's history for every event (O(n) per event). A cache that keeps running totals would cut the full run to about 2 minutes. Not done.
 - A real migration adding plain indexes on `stock_event(reverses_event_id)` and `(batch_id)` would also speed up reversals.
 
-## Phase 6: AI job ⬜
+## Phase 6: AI job ✅
 
-- **Forecast (AI-01):** a 4-week moving average when there are fewer than 8 weeks of history, otherwise exponential smoothing (placeholder settings until DA-MOD). Forecasts 8 weeks ahead.
-- **Recommendations:** reorder (AI-02), expiry risk (AI-03), overstock (AI-04) and waste anomaly (AI-05) are pure functions that produce evidence JSON. Every number is computed in code.
-- **De-duplication (AI-07):** one OPEN recommendation per (type, item, department), updated in place.
-- **Explanation (AI-06):** Gemini with a fixed prompt and JSON output (title ≤ 80 characters, explanation ≤ 300). Calls are throttled and capped per run for the free tier, and any failure falls back to a template.
-- **Scheduling:**
-  - The nightly run is an APScheduler cron at 02:00 Africa/Lagos.
-  - `POST /ai/run` returns `{job_id, status}`. Recording job status needs gap G4.
-  - A CLI, `python -m app.jobs ai-run`, is added because free Render services sleep.
-- **API:** `/forecasts`, `/recommendations`, `PATCH /recommendations/{id}`, `/ai/run`.
+**Spec coverage:** BE-AI-01…07, BE-API-24…27, BE-DM-09/10, BE-VIEW-08, BE-VIEW-10 (now reads the forecast), gap G4, BE-AC-06 (small hand-built version; the seeded run is Phase 9).
+
+**Decisions (the recommended options, accepted):**
+1. **Views:** Phase 4 already built `vw_usage_weekly` and `vw_expiry_risk`. This phase adds `vw_recommendations` and points `vw_weekly_use_projection` at the forecast.
+2. **Forecast method:** under 8 complete weeks, a 4-week moving average. Otherwise simple exponential smoothing with alpha fitted per item (grid search on one-step-ahead error); Holt's method (adds a trend) through `AI_FORECAST_METHOD=holt`. The analyst's DA-MOD choice becomes a config change.
+3. **Which stock counts:** reorder and overstock use **in-date** on-hand; expiry risk includes expired stock (BE-RULE-09). Safety stock uses the standard deviation of the **last 26 complete weeks**. Reorder and overstock are skipped for items with **fewer than 4 weeks** of history.
+4. **After Done or Dismiss:** the same (type, item, department) is not recommended again for **7 days**.
+5. **Waste spike after flat weeks:** when the previous 8 weeks have no spread (std dev 0), any week of ₦5,000 or more above their mean is an anomaly.
+6. **New endpoint `GET /ai/jobs/{id}`** for the "Re-analyse" progress display.
+7. **Gemini:** model from `GEMINI_MODEL`; at most `GEMINI_MAX_CALLS_PER_RUN` (20) calls per run, spaced `GEMINI_MIN_INTERVAL_SECONDS` apart, 10 s timeout each; without a key, template text. A reply is thrown away (template used) when it is not valid JSON, too long, or contains a number that is not in the evidence.
+
+**How the job runs (one facility):**
+1. `as_of` = `AI_AS_OF_DATE` if set, else today (Lagos). Complete weeks are the Monday-start Lagos weeks before the week of `as_of`.
+2. Weekly usage per active item from `vw_usage_weekly`; batch on-hand as of `as_of` from `ledger_effective_event`; weekly waste value per item × department from `vw_waste_detail`.
+3. Forecast 8 weeks per item (weeks starting at the `as_of` week). Stored in `forecast`, replacing the previous run.
+4. Weekly forecast `f` = the 8-week mean rounded to 2 decimals. The same `f` feeds reorder, overstock and expiry risk, and the view.
+5. Rules (pure functions in `app/services/ai/rules.py`):
+   - **REORDER:** safety = ⌈1.65 × sd × √(L/7)⌉; reorder point = ⌈f × L/7 + safety⌉; if on-hand ≤ reorder point, order ⌈f × (L/7 + 4) + safety − on-hand⌉ rounded up to the pack size. No saving.
+   - **EXPIRY_RISK:** FEFO allocation of ⌊f × days to expiry ÷ 7⌋, exactly as `vw_expiry_risk`; one recommendation per item when the item's at-risk value ≥ ₦10,000; saving = at-risk value.
+   - **OVERSTOCK:** in-date on-hand > 12 × f; excess = on-hand − ⌈8f⌉, taken from the batches that would be used last; saving = its value.
+   - **WASTE_ANOMALY:** last complete week vs the previous 8 (sample std dev); z ≥ 2 and ≥ ₦5,000; saving = this week − mean.
+6. **De-duplication:** one OPEN per (type, item, department), enforced by a unique index; an existing one gets new evidence. Open recommendations whose condition has cleared stay open until a person marks them.
+7. **Explanations:** new recommendations and ones whose evidence changed, biggest saving first, within the call cap. Template text is written first, so a model failure never leaves a recommendation without text.
+
+**Built:**
+- Migration `0009_ai`: tables `forecast`, `recommendation` (adds `resolved_at`, `resolved_by`), `ai_job` (G4; one RUNNING per facility); views `vw_recommendations`, new `vw_weekly_use_projection`; re-runs the analyst grants.
+- `app/services/ai/`: `forecast.py`, `rules.py`, `explain.py`, `job.py`.
+- API: `GET /forecasts?item_id=`, `GET /recommendations?status=&type=`, `PATCH /recommendations/{id}`, `POST /ai/run`, `GET /ai/jobs/{id}`.
+- Nightly cron at 02:00 Lagos; `python -m app.jobs ai-run [--as-of YYYY-MM-DD]`.
+- Sync pull's last page sends the facility's OPEN recommendations.
+- Dependency: `google-genai` (no statsmodels: the smoothing is a few lines of Python).
+
+**Tests (`tests/ai/`):** forecast methods; each rule with hand-computed numbers; explanation guard and cap with a fake model; job (writes, de-duplication, cooldown, tenancy, as-of, job record, consistency with `vw_expiry_risk`); API (run, poll, list, PATCH, permissions, tenancy); sync; BE-AC-06 on a small history.
 
 ## Phase 7: File import ✅
 
@@ -585,7 +610,7 @@ Built ahead of Phases 4–6 because it only needs the ledger.
 | G2 | How an invited user gets a password | ✅ Resolved: one-time temporary password (BE-API-05) | Phase 1 |
 | G5 | COUNT_ADJUST without a batch, and a zero difference | ✅ Resolved: item-level counts, zero stored as quantity 0 (BE-RULE-02) | Phase 2 |
 | G3 | `import_job` has no `file_hash` | ✅ Resolved: `import_job.file_hash` (BE-DM-08) | Phase 7 |
-| G4 | `/ai/run` returns `job_id` but there is no job table | Add a small `ai_job` table (status, started/finished, error) | Phase 6 |
+| G4 | `/ai/run` returns `job_id` but there is no job table | ✅ Resolved: `ai_job` table (BE-DM-17) and `GET /ai/jobs/{id}` (BE-API-39) | Phase 6 |
 | G6 | `clock_skew` flag not in BE-DM-07 | ✅ Resolved: `stock_event.clock_skew` (BE-DM-07, BE-SYNC-06) | Phase 3 |
 | G7 | `db_connection` has no source primary-key field | ✅ Resolved: `key_columns` (primary key detected, composite keys allowed, chosen when the table has none) | Phase 8 |
 
@@ -598,4 +623,5 @@ Built ahead of Phases 4–6 because it only needs the ledger.
 - **Blueprint not yet deployed:** the first Render deploy is still unverified. Secrets to set in the dashboard: `CORS_ORIGINS`, `GEMINI_API_KEY`, `DASHBOARD_EMBED_URL`, `ANALYST_DB_PASSWORD`, `CONNECTION_ENCRYPTION_KEY`.
 - **No CI yet:** tests run locally only. Optional: a GitHub Actions workflow with a Postgres service.
 - **SSRF (open, deferred):** the database link connects to any host an admin enters, including internal addresses and Vastum's own database server. Add an address guard (refuse internal addresses after DNS resolution; always refuse Vastum's own database) before real hospitals use it.
+- **Demo date vs today:** the seeded ledger ends 2024-12-31, but the app's "today" is the real date. Set `AI_AS_OF_DATE=2024-12-31` so the AI analyses the end of the demo period. Analytics snapshots (`vw_expiry_risk`, near-expiry and below-reorder counts) still use today, so every seeded batch shows as expired there. Options: seed up to the current date, or add an as-of date to those views.
 - **Inputs from the data analyst:** DA-MOD forecast settings (Phase 6), DA-SYN parameter files (Phase 5, placeholders until then), and the dashboard embed URL (Phase 4).

@@ -8,7 +8,23 @@ from app.api.v1 import api_router
 from app.core.config import Settings, get_settings
 from app.core.errors import register_error_handlers
 from app.core.logging import install_log_filters
+from app.services.ai.job import run_ai_all_facilities
 from app.services.connections.sync import run_due_connections
+
+
+def build_scheduler() -> AsyncIOScheduler:
+    scheduler = AsyncIOScheduler(timezone="Africa/Lagos")
+    # BE-IMP-10: database links that are due, checked every 5 minutes.
+    scheduler.add_job(run_due_connections, "interval", minutes=5, id="db-links",
+                      max_instances=1, coalesce=True)
+    # BE-AI: forecasts and recommendations for every facility, nightly at 02:00 Lagos.
+    scheduler.add_job(run_ai_all_facilities, "cron", hour=2, minute=0, id="ai-nightly",
+                      max_instances=1, coalesce=True, misfire_grace_time=3600)
+    return scheduler
+
+
+def scheduled_jobs(settings: Settings) -> list:
+    return build_scheduler().get_jobs() if settings.enable_scheduler else []
 
 
 def _lifespan(settings: Settings):
@@ -16,10 +32,7 @@ def _lifespan(settings: Settings):
     async def lifespan(_: FastAPI):
         scheduler = None
         if settings.enable_scheduler:
-            scheduler = AsyncIOScheduler(timezone="Africa/Lagos")
-            # BE-IMP-10: database links that are due, checked every 5 minutes.
-            scheduler.add_job(run_due_connections, "interval", minutes=5, id="db-links",
-                              max_instances=1, coalesce=True)
+            scheduler = build_scheduler()
             scheduler.start()
         yield
         if scheduler:

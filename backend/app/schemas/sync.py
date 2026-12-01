@@ -4,6 +4,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from app.schemas.ai import RecommendationOut
 from app.schemas.catalogue import DepartmentOut, ItemOut, SupplierOut
 from app.schemas.common import ORMModel, UTCDateTime
 from app.schemas.events import EventOut
@@ -48,6 +49,6 @@ class PullOut(BaseModel):
     stock_events: list[EventOut]
     stock_snapshot: list[StockSnapshotRow] | None
     batch_snapshot: list[BatchSnapshotRow] | None
-    recommendations: list[dict] | None
+    recommendations: list[RecommendationOut] | None
     cursor: str
     next_cursor: str | None
