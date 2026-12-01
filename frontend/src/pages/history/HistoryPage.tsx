@@ -117,7 +117,7 @@ export default function HistoryPage() {
 
   const itemMap = useItemMap()
   const deptMap = useDeptMap()
-  const events  = data?.pages?.flatMap(p => p.items ?? []) ?? []
+  const events  = data?.pages?.flatMap(p => p.data ?? []) ?? []
 
   return (
     <div className="mx-auto max-w-content space-y-6 px-6 py-6 md:px-8 md:py-8">

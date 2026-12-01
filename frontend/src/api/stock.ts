@@ -2,19 +2,30 @@ import { api } from './client'
 import type { CursorPage } from './types'
 import type { ItemCategory } from './items'
 import { DEMO } from '@/lib/demo'
-import { DEMO_STOCK, DEMO_ITEMS } from '@/lib/demoData'
+import { DEMO_STOCK } from '@/lib/demoData'
 
 export interface StockRow {
   item_id: string
+  name: string
+  category: string
+  base_unit: string
+  is_active: boolean
   on_hand: number
-  value_kobo: number
+  reorder_level: number | null
+  below_reorder: boolean
   earliest_expiry: string | null
+  value_kobo: number
 }
 
 export interface BatchRow {
   batch_id: string
-  item_id: string
+  batch_number: string
+  expiry_date: string | null
+  days_to_expiry: number | null
   on_hand: number
+  unit_cost_kobo: number
+  value_kobo: number
+  received_at: string
 }
 
 export interface StockListParams {
@@ -29,20 +40,11 @@ export interface StockListParams {
 export const stockApi = {
   list: (params?: StockListParams): Promise<CursorPage<StockRow>> => {
     if (DEMO) {
-      let rows = DEMO_STOCK.items as StockRow[]
-      if (params?.category) {
-        const ids = new Set(DEMO_ITEMS.items.filter(it => it.category === params.category).map(it => it.id))
-        rows = rows.filter(r => ids.has(r.item_id))
-      }
-      if (params?.below_reorder) {
-        const itemMap = new Map(DEMO_ITEMS.items.map(it => [it.id, it]))
-        rows = rows.filter(r => {
-          const item = itemMap.get(r.item_id)
-          return item?.reorder_level != null && r.on_hand <= item.reorder_level
-        })
-      }
+      let rows = DEMO_STOCK.data as StockRow[]
+      if (params?.category) rows = rows.filter(r => r.category === params.category)
+      if (params?.below_reorder) rows = rows.filter(r => r.below_reorder)
       if (params?.item_id) rows = rows.filter(r => r.item_id === params.item_id)
-      return Promise.resolve({ items: rows, next_cursor: null })
+      return Promise.resolve({ data: rows, next_cursor: null })
     }
     const qs = new URLSearchParams()
     if (params?.item_id)              qs.set('item_id', params.item_id)
@@ -56,7 +58,7 @@ export const stockApi = {
   },
 
   batches: (itemId: string, params?: { limit?: number; cursor?: string }): Promise<CursorPage<BatchRow>> => {
-    if (DEMO) return Promise.resolve({ items: [], next_cursor: null })
+    if (DEMO) return Promise.resolve({ data: [], next_cursor: null })
     const qs = new URLSearchParams()
     if (params?.limit)  qs.set('limit', String(params.limit))
     if (params?.cursor) qs.set('cursor', params.cursor)

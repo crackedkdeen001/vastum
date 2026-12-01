@@ -47,7 +47,7 @@ export const suppliersApi = {
   },
   patch: (rowId: string, body: SupplierPatch): Promise<SupplierOut> => {
     if (DEMO) {
-      const existing = DEMO_SUPPLIERS.items.find(s => s.id === rowId) ?? DEMO_SUPPLIERS.items[0]
+      const existing = DEMO_SUPPLIERS.data.find(s => s.id === rowId) ?? DEMO_SUPPLIERS.data[0]
       return Promise.resolve({ ...existing, ...body, updated_at: new Date().toISOString() })
     }
     return api.patch<SupplierOut>(`/suppliers/${rowId}`, body)

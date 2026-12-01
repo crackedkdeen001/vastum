@@ -119,7 +119,7 @@ function LogForm({ type }: { type: EventTabId }) {
         <Label>Item *</Label>
         <select {...register('item_id')} className={cn(SELECT_CLS, 'mt-1', errors.item_id && 'border-critical')}>
           <option value="">— Select item —</option>
-          {(itemsData?.items ?? []).filter(it => it.is_active).map(it => (
+          {(itemsData?.data ?? []).filter(it => it.is_active).map(it => (
             <option key={it.id} value={it.id}>{it.name} ({it.base_unit})</option>
           ))}
         </select>
@@ -156,7 +156,7 @@ function LogForm({ type }: { type: EventTabId }) {
         <Label>{type === 'TRANSFER' ? 'From department' : 'Department'}</Label>
         <select {...register('department_id')} className={cn(SELECT_CLS, 'mt-1')}>
           <option value="">— None —</option>
-          {(deptsData?.items ?? []).filter(d => d.is_active).map(d => (
+          {(deptsData?.data ?? []).filter(d => d.is_active).map(d => (
             <option key={d.id} value={d.id}>{d.name}</option>
           ))}
         </select>
@@ -168,7 +168,7 @@ function LogForm({ type }: { type: EventTabId }) {
           <Label>To department *</Label>
           <select {...register('to_dept_id')} className={cn(SELECT_CLS, 'mt-1', errors.to_dept_id && 'border-critical')}>
             <option value="">— Select —</option>
-            {(deptsData?.items ?? []).filter(d => d.is_active).map(d => (
+            {(deptsData?.data ?? []).filter(d => d.is_active).map(d => (
               <option key={d.id} value={d.id}>{d.name}</option>
             ))}
           </select>
@@ -212,7 +212,7 @@ function LogForm({ type }: { type: EventTabId }) {
               <Label>Supplier</Label>
               <select {...register('supplier_id')} className={cn(SELECT_CLS, 'mt-1')}>
                 <option value="">— None —</option>
-                {(suppData?.items ?? []).filter(s => s.is_active).map(s => (
+                {(suppData?.data ?? []).filter(s => s.is_active).map(s => (
                   <option key={s.id} value={s.id}>{s.name}</option>
                 ))}
               </select>

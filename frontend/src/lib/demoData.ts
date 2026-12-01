@@ -51,7 +51,7 @@ export const SID = {
 
 // ─── Departments ──────────────────────────────────────────────────────────────
 export const DEMO_DEPARTMENTS = {
-  items: [
+  data: [
     { id: DID.pharmacy,    facility_id: FAC, name: 'Pharmacy',             is_active: true,  version: 1, created_at: TS('2026-01-01'), updated_at: TS('2026-01-01') },
     { id: DID.icu,         facility_id: FAC, name: 'ICU',                  is_active: true,  version: 1, created_at: TS('2026-01-01'), updated_at: TS('2026-01-01') },
     { id: DID.surgery,     facility_id: FAC, name: 'Surgery',              is_active: true,  version: 1, created_at: TS('2026-01-01'), updated_at: TS('2026-01-01') },
@@ -68,7 +68,7 @@ export const DEMO_DEPARTMENTS = {
 const BASE = { facility_id: FAC, is_active: true, version: 1, pack_size: null, shelf_life_days: null, waste_weight_grams: null, lead_time_days: 7, created_at: TS('2026-01-01'), updated_at: TS('2026-01-01') }
 
 export const DEMO_ITEMS = {
-  items: [
+  data: [
     { ...BASE, id: IID.paracetamol,    name: 'Paracetamol 500mg',          category: 'drug'       as const, base_unit: 'tabs',     reorder_level: 500  },
     { ...BASE, id: IID.amoxicillin,    name: 'Amoxicillin 250mg',          category: 'drug'       as const, base_unit: 'caps',     reorder_level: 300  },
     { ...BASE, id: IID.metronidazole,  name: 'Metronidazole 400mg',        category: 'drug'       as const, base_unit: 'tabs',     reorder_level: 200  },
@@ -95,7 +95,7 @@ export const DEMO_ITEMS = {
 
 // ─── Suppliers ────────────────────────────────────────────────────────────────
 export const DEMO_SUPPLIERS = {
-  items: [
+  data: [
     { id: SID.pharmacare,  facility_id: FAC, name: 'PharmaCare Nigeria Ltd',   phone: '+234-801-234-5678', is_active: true, version: 1, created_at: TS('2026-01-01'), updated_at: TS('2026-01-01') },
     { id: SID.medex,       facility_id: FAC, name: 'Medex Supplies Co.',        phone: '+234-802-345-6789', is_active: true, version: 1, created_at: TS('2026-01-01'), updated_at: TS('2026-01-01') },
     { id: SID.healthfirst, facility_id: FAC, name: 'HealthFirst Distributors',  phone: '+234-803-456-7890', is_active: true, version: 1, created_at: TS('2026-01-01'), updated_at: TS('2026-01-01') },
@@ -106,30 +106,31 @@ export const DEMO_SUPPLIERS = {
 }
 
 // ─── Stock ────────────────────────────────────────────────────────────────────
+// Denormalized: each row includes item metadata (matches backend StockRow shape).
 // below reorder: paracetamol(380/500), artesunate(45/100), gloves(120/500), malariaRdt(80/150), pulseOx(2/5)
 // near expiry (<30d from 2026-11-30): amoxicillin(Dec-08), gauze(Dec-15), ceftriaxone(Dec-20), oxytocin(Dec-25)
 export const DEMO_STOCK = {
-  items: [
-    { item_id: IID.paracetamol,    on_hand: 380,  value_kobo: 3_040_000,   earliest_expiry: '2027-03-15' },
-    { item_id: IID.amoxicillin,    on_hand: 580,  value_kobo: 8_700_000,   earliest_expiry: '2026-12-08' },
-    { item_id: IID.metronidazole,  on_hand: 320,  value_kobo: 3_840_000,   earliest_expiry: '2027-06-20' },
-    { item_id: IID.artesunate,     on_hand: 45,   value_kobo: 11_250_000,  earliest_expiry: '2027-01-10' },
-    { item_id: IID.ceftriaxone,    on_hand: 220,  value_kobo: 33_000_000,  earliest_expiry: '2026-12-20' },
-    { item_id: IID.diazepam,       on_hand: 85,   value_kobo: 25_500_000,  earliest_expiry: '2027-04-30' },
-    { item_id: IID.oxytocin,       on_hand: 134,  value_kobo: 26_800_000,  earliest_expiry: '2026-12-25' },
-    { item_id: IID.ors,            on_hand: 820,  value_kobo: 4_100_000,   earliest_expiry: '2028-01-01' },
-    { item_id: IID.gloves,         on_hand: 120,  value_kobo: 24_000_000,  earliest_expiry: null         },
-    { item_id: IID.cannula,        on_hand: 450,  value_kobo: 22_500_000,  earliest_expiry: null         },
-    { item_id: IID.syringe,        on_hand: 1680, value_kobo: 8_400_000,   earliest_expiry: null         },
-    { item_id: IID.n95mask,        on_hand: 620,  value_kobo: 18_600_000,  earliest_expiry: null         },
-    { item_id: IID.gauze,          on_hand: 310,  value_kobo: 15_500_000,  earliest_expiry: '2026-12-15' },
-    { item_id: IID.glucoseStrip,   on_hand: 380,  value_kobo: 76_000_000,  earliest_expiry: '2027-02-28' },
-    { item_id: IID.malariaRdt,     on_hand: 80,   value_kobo: 24_000_000,  earliest_expiry: '2027-05-15' },
-    { item_id: IID.pregnancyStrip, on_hand: 215,  value_kobo: 10_750_000,  earliest_expiry: '2027-03-20' },
-    { item_id: IID.pulseOx,        on_hand: 2,    value_kobo: 160_000_000, earliest_expiry: null         },
-    { item_id: IID.thermometer,    on_hand: 14,   value_kobo: 42_000_000,  earliest_expiry: null         },
-    { item_id: IID.nebulizerMask,  on_hand: 28,   value_kobo: 14_000_000,  earliest_expiry: null         },
-    { item_id: IID.bpCuff,         on_hand: 12,   value_kobo: 36_000_000,  earliest_expiry: null         },
+  data: [
+    { item_id: IID.paracetamol,    name: 'Paracetamol 500mg',          category: 'drug',       base_unit: 'tabs',     is_active: true, on_hand: 380,  reorder_level: 500,  below_reorder: true,  value_kobo: 3_040_000,   earliest_expiry: '2027-03-15' },
+    { item_id: IID.amoxicillin,    name: 'Amoxicillin 250mg',          category: 'drug',       base_unit: 'caps',     is_active: true, on_hand: 580,  reorder_level: 300,  below_reorder: false, value_kobo: 8_700_000,   earliest_expiry: '2026-12-08' },
+    { item_id: IID.metronidazole,  name: 'Metronidazole 400mg',        category: 'drug',       base_unit: 'tabs',     is_active: true, on_hand: 320,  reorder_level: 200,  below_reorder: false, value_kobo: 3_840_000,   earliest_expiry: '2027-06-20' },
+    { item_id: IID.artesunate,     name: 'Artesunate 60mg Injection',  category: 'drug',       base_unit: 'vials',    is_active: true, on_hand: 45,   reorder_level: 100,  below_reorder: true,  value_kobo: 11_250_000,  earliest_expiry: '2027-01-10' },
+    { item_id: IID.ceftriaxone,    name: 'Ceftriaxone 1g Injection',   category: 'drug',       base_unit: 'vials',    is_active: true, on_hand: 220,  reorder_level: 150,  below_reorder: false, value_kobo: 33_000_000,  earliest_expiry: '2026-12-20' },
+    { item_id: IID.diazepam,       name: 'Diazepam 5mg/ml Injection',  category: 'drug',       base_unit: 'ampoules', is_active: true, on_hand: 85,   reorder_level: 50,   below_reorder: false, value_kobo: 25_500_000,  earliest_expiry: '2027-04-30' },
+    { item_id: IID.oxytocin,       name: 'Oxytocin 10IU Injection',    category: 'drug',       base_unit: 'ampoules', is_active: true, on_hand: 134,  reorder_level: 100,  below_reorder: false, value_kobo: 26_800_000,  earliest_expiry: '2026-12-25' },
+    { item_id: IID.ors,            name: 'Oral Rehydration Salts',     category: 'drug',       base_unit: 'sachets',  is_active: true, on_hand: 820,  reorder_level: 500,  below_reorder: false, value_kobo: 4_100_000,   earliest_expiry: '2028-01-01' },
+    { item_id: IID.gloves,         name: 'Surgical Gloves (Sterile)',  category: 'consumable', base_unit: 'pairs',    is_active: true, on_hand: 120,  reorder_level: 500,  below_reorder: true,  value_kobo: 24_000_000,  earliest_expiry: null         },
+    { item_id: IID.cannula,        name: 'IV Cannula 20G',             category: 'consumable', base_unit: 'units',    is_active: true, on_hand: 450,  reorder_level: 300,  below_reorder: false, value_kobo: 22_500_000,  earliest_expiry: null         },
+    { item_id: IID.syringe,        name: 'Syringe 5ml with Needle',   category: 'consumable', base_unit: 'units',    is_active: true, on_hand: 1680, reorder_level: 1000, below_reorder: false, value_kobo: 8_400_000,   earliest_expiry: null         },
+    { item_id: IID.n95mask,        name: 'N95 Face Mask',              category: 'consumable', base_unit: 'units',    is_active: true, on_hand: 620,  reorder_level: 500,  below_reorder: false, value_kobo: 18_600_000,  earliest_expiry: null         },
+    { item_id: IID.gauze,          name: 'Gauze Swabs 10x10cm',       category: 'consumable', base_unit: 'units',    is_active: true, on_hand: 310,  reorder_level: 200,  below_reorder: false, value_kobo: 15_500_000,  earliest_expiry: '2026-12-15' },
+    { item_id: IID.glucoseStrip,   name: 'Blood Glucose Test Strips', category: 'reagent',    base_unit: 'strips',   is_active: true, on_hand: 380,  reorder_level: 200,  below_reorder: false, value_kobo: 76_000_000,  earliest_expiry: '2027-02-28' },
+    { item_id: IID.malariaRdt,     name: 'Malaria RDT Kit',           category: 'reagent',    base_unit: 'kits',     is_active: true, on_hand: 80,   reorder_level: 150,  below_reorder: true,  value_kobo: 24_000_000,  earliest_expiry: '2027-05-15' },
+    { item_id: IID.pregnancyStrip, name: 'Pregnancy Test Strip',      category: 'reagent',    base_unit: 'strips',   is_active: true, on_hand: 215,  reorder_level: 100,  below_reorder: false, value_kobo: 10_750_000,  earliest_expiry: '2027-03-20' },
+    { item_id: IID.pulseOx,        name: 'Pulse Oximeter',            category: 'equipment',  base_unit: 'units',    is_active: true, on_hand: 2,    reorder_level: 5,    below_reorder: true,  value_kobo: 160_000_000, earliest_expiry: null         },
+    { item_id: IID.thermometer,    name: 'Digital Thermometer',       category: 'equipment',  base_unit: 'units',    is_active: true, on_hand: 14,   reorder_level: 10,   below_reorder: false, value_kobo: 42_000_000,  earliest_expiry: null         },
+    { item_id: IID.nebulizerMask,  name: 'Adult Nebulizer Mask',      category: 'equipment',  base_unit: 'units',    is_active: true, on_hand: 28,   reorder_level: 20,   below_reorder: false, value_kobo: 14_000_000,  earliest_expiry: null         },
+    { item_id: IID.bpCuff,         name: 'Adult BP Cuff',             category: 'equipment',  base_unit: 'units',    is_active: true, on_hand: 12,   reorder_level: 10,   below_reorder: false, value_kobo: 36_000_000,  earliest_expiry: null         },
   ],
   next_cursor: null as string | null,
 }
@@ -146,7 +147,7 @@ const EV = {
 }
 
 export const DEMO_EVENTS = {
-  items: [
+  data: [
     { ...EV, id: 'ev-d001', type: 'USAGE'        as const, item_id: IID.paracetamol,   quantity: 120, delta_sign: -1, department_id: DID.opd,         occurred_at: TS('2026-11-29') },
     { ...EV, id: 'ev-d002', type: 'USAGE'        as const, item_id: IID.amoxicillin,   quantity: 60,  delta_sign: -1, department_id: DID.paediatrics,  occurred_at: TS('2026-11-29') },
     { ...EV, id: 'ev-d003', type: 'STOCK_IN'     as const, item_id: IID.paracetamol,   quantity: 500, delta_sign:  1, department_id: DID.pharmacy,     occurred_at: TS('2026-11-28'), note: 'Monthly restocking' },
@@ -178,7 +179,7 @@ export const DEMO_EVENTS = {
 
 // ─── Alerts ───────────────────────────────────────────────────────────────────
 export const DEMO_ALERTS = {
-  items: [
+  data: [
     { id: 'alrt-d001', type: 'LOW_STOCK'   as const, item_id: IID.paracetamol, connection_id: null, message: 'Paracetamol 500mg is below reorder level (380 / 500 tabs remaining)',    is_read: false, created_at: TS('2026-11-30'), updated_at: TS('2026-11-30') },
     { id: 'alrt-d002', type: 'LOW_STOCK'   as const, item_id: IID.artesunate,  connection_id: null, message: 'Artesunate 60mg Injection is critically low (45 / 100 vials remaining)', is_read: false, created_at: TS('2026-11-30'), updated_at: TS('2026-11-30') },
     { id: 'alrt-d003', type: 'NEAR_EXPIRY' as const, item_id: IID.amoxicillin, connection_id: null, message: 'Amoxicillin 250mg caps expires in 8 days — 580 caps affected',           is_read: false, created_at: TS('2026-11-29'), updated_at: TS('2026-11-29') },
@@ -190,12 +191,12 @@ export const DEMO_ALERTS = {
 
 // ─── Sync pull snapshot ───────────────────────────────────────────────────────
 export const DEMO_PULL = {
-  items:            DEMO_ITEMS.items,
-  departments:      DEMO_DEPARTMENTS.items,
-  suppliers:        DEMO_SUPPLIERS.items,
+  items:            DEMO_ITEMS.data,
+  departments:      DEMO_DEPARTMENTS.data,
+  suppliers:        DEMO_SUPPLIERS.data,
   batches:          [] as unknown[],
-  stock_events:     DEMO_EVENTS.items,
-  stock_snapshot:   DEMO_STOCK.items,
+  stock_events:     DEMO_EVENTS.data,
+  stock_snapshot:   DEMO_STOCK.data,
   batch_snapshot:   null as null,
   recommendations:  null as null,
   cursor:           'demo-cursor-001',

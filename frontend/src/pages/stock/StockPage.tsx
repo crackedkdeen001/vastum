@@ -3,7 +3,6 @@ import { useQuery } from '@tanstack/react-query'
 import { Package2 } from 'lucide-react'
 import { stockApi, type StockListParams } from '@/api/stock'
 import { ITEM_CATEGORIES, type ItemCategory } from '@/api/items'
-import { useItemMap } from '@/hooks/useItems'
 import { Card } from '@/components/ui/Card'
 import { SectionTitle } from '@/components/ui/Typography'
 import { LoadingSkeleton, ErrorState, EmptyState } from '@/components/ui/ScreenStates'
@@ -33,7 +32,7 @@ export default function StockPage() {
     staleTime: 1000 * 60 * 2,
   })
 
-  const itemMap = useItemMap()
+  const rows = data?.data ?? []
 
   return (
     <div className="mx-auto max-w-content space-y-6 px-6 py-6 md:px-8 md:py-8">
@@ -71,7 +70,7 @@ export default function StockPage() {
       {isLoading && <LoadingSkeleton />}
       {isError   && <ErrorState message="Failed to load stock." onRetry={refetch} />}
 
-      {data && (data.items?.length ?? 0) === 0 && (
+      {data && rows.length === 0 && (
         <EmptyState
           icon={<Package2 className="h-10 w-10" strokeWidth={1.5} />}
           heading="No stock found"
@@ -79,7 +78,7 @@ export default function StockPage() {
         />
       )}
 
-      {data && (data.items?.length ?? 0) > 0 && (
+      {rows.length > 0 && (
         <Card className="overflow-hidden p-0">
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
@@ -93,44 +92,40 @@ export default function StockPage() {
                 </tr>
               </thead>
               <tbody>
-                {(data.items ?? []).map(row => {
-                  const item = itemMap.get(row.item_id)
-                  const isBelowReorder = !!item?.reorder_level && row.on_hand <= item.reorder_level
-                  return (
-                    <tr
-                      key={row.item_id}
-                      className="border-b border-divider-subtle last:border-0 transition-colors hover:bg-surface/50"
-                    >
-                      <td className="px-4 py-3">
-                        <span className={cn('font-medium', isBelowReorder ? 'text-critical' : 'text-ink')}>
-                          {item?.name ?? <span className="font-mono text-text-muted">{row.item_id.slice(0, 8)}…</span>}
+                {rows.map(row => (
+                  <tr
+                    key={row.item_id}
+                    className="border-b border-divider-subtle last:border-0 transition-colors hover:bg-surface/50"
+                  >
+                    <td className="px-4 py-3">
+                      <span className={cn('font-medium', row.below_reorder ? 'text-critical' : 'text-ink')}>
+                        {row.name}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 capitalize text-text-secondary">
+                      {row.category}
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      <span className={cn('font-mono text-sm', row.below_reorder ? 'font-semibold text-critical' : 'text-ink')}>
+                        {row.on_hand.toLocaleString()}
+                      </span>
+                      {row.base_unit && (
+                        <span className="ml-1 text-xs text-text-muted">{row.base_unit}</span>
+                      )}
+                      {row.below_reorder && (
+                        <span className="ml-2 rounded-full bg-critical/10 px-1.5 py-0.5 text-[10px] font-medium text-critical">
+                          low
                         </span>
-                      </td>
-                      <td className="px-4 py-3 capitalize text-text-secondary">
-                        {item?.category ?? '—'}
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        <span className={cn('font-mono text-sm', isBelowReorder ? 'font-semibold text-critical' : 'text-ink')}>
-                          {row.on_hand.toLocaleString()}
-                        </span>
-                        {item?.base_unit && (
-                          <span className="ml-1 text-xs text-text-muted">{item.base_unit}</span>
-                        )}
-                        {isBelowReorder && (
-                          <span className="ml-2 rounded-full bg-critical/10 px-1.5 py-0.5 text-[10px] font-medium text-critical">
-                            low
-                          </span>
-                        )}
-                      </td>
-                      <td className="hidden px-4 py-3 text-right font-mono text-sm text-text-secondary sm:table-cell">
-                        {formatKobo(row.value_kobo)}
-                      </td>
-                      <td className="hidden px-4 py-3 text-right text-xs text-text-muted md:table-cell">
-                        {row.earliest_expiry ?? '—'}
-                      </td>
-                    </tr>
-                  )
-                })}
+                      )}
+                    </td>
+                    <td className="hidden px-4 py-3 text-right font-mono text-sm text-text-secondary sm:table-cell">
+                      {formatKobo(row.value_kobo)}
+                    </td>
+                    <td className="hidden px-4 py-3 text-right text-xs text-text-muted md:table-cell">
+                      {row.earliest_expiry ?? '—'}
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>

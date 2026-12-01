@@ -32,10 +32,10 @@ export interface AlertListParams {
 export const alertsApi = {
   list: (params?: AlertListParams): Promise<CursorPage<AlertOut>> => {
     if (DEMO) {
-      let alerts = DEMO_ALERTS.items as AlertOut[]
+      let alerts = DEMO_ALERTS.data as AlertOut[]
       if (params?.is_read !== undefined) alerts = alerts.filter(a => a.is_read === params.is_read)
       if (params?.type)                  alerts = alerts.filter(a => a.type === params.type)
-      return Promise.resolve({ items: alerts, next_cursor: null })
+      return Promise.resolve({ data: alerts, next_cursor: null })
     }
     const qs = new URLSearchParams()
     if (params?.is_read !== undefined) qs.set('is_read', String(params.is_read))
@@ -47,7 +47,7 @@ export const alertsApi = {
   },
   markRead: (alertId: string): Promise<AlertOut> => {
     if (DEMO) {
-      const alert = (DEMO_ALERTS.items as AlertOut[]).find(a => a.id === alertId) ?? DEMO_ALERTS.items[0] as AlertOut
+      const alert = (DEMO_ALERTS.data as AlertOut[]).find(a => a.id === alertId) ?? DEMO_ALERTS.data[0] as AlertOut
       return Promise.resolve({ ...alert, is_read: true, updated_at: new Date().toISOString() })
     }
     return api.patch<AlertOut>(`/alerts/${alertId}`, { is_read: true })
@@ -60,6 +60,6 @@ export function useUnreadAlertCount() {
     queryFn: () => alertsApi.list({ is_read: false, limit: 50 }),
     staleTime: 1000 * 30,
     refetchInterval: 1000 * 60,
-    select: (data) => data.items.length,
+    select: (data) => data.data.length,
   })
 }

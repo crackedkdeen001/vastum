@@ -2,7 +2,6 @@ import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { PackageMinus, Clock } from 'lucide-react'
 import { stockApi } from '@/api/stock'
-import { useItemMap } from '@/hooks/useItems'
 import { Card } from '@/components/ui/Card'
 import { SectionTitle } from '@/components/ui/Typography'
 import { LoadingSkeleton, ErrorState, EmptyState } from '@/components/ui/ScreenStates'
@@ -25,11 +24,9 @@ export default function RecommendationsPage() {
     staleTime: 1000 * 60 * 5,
   })
 
-  const itemMap = useItemMap()
-
   const nearExpiry = useMemo(() => {
     if (!allStock) return []
-    return (allStock.items ?? [])
+    return (allStock.data ?? [])
       .filter(r => r.earliest_expiry && daysUntil(r.earliest_expiry) <= 30)
       .sort((a, b) => daysUntil(a.earliest_expiry!) - daysUntil(b.earliest_expiry!))
   }, [allStock])
@@ -46,6 +43,8 @@ export default function RecommendationsPage() {
     </div>
   )
 
+  const belowRows = belowData?.data ?? []
+
   return (
     <div className="mx-auto max-w-content space-y-6 px-6 py-6 md:px-8 md:py-8">
       <SectionTitle>Recommendations</SectionTitle>
@@ -55,38 +54,35 @@ export default function RecommendationsPage() {
         <div className="flex items-center gap-2">
           <PackageMinus className="h-5 w-5 text-critical" strokeWidth={1.5} />
           <p className="font-medium text-ink">Below reorder level</p>
-          {!!(belowData?.items?.length) && (
+          {belowRows.length > 0 && (
             <span className="ml-auto rounded-full bg-critical/10 px-2 py-0.5 text-xs font-medium text-critical">
-              {belowData.items.length}
+              {belowRows.length}
             </span>
           )}
         </div>
 
-        {!(belowData?.items?.length) ? (
+        {belowRows.length === 0 ? (
           <EmptyState heading="All items above reorder levels" icon={<PackageMinus className="h-10 w-10" strokeWidth={1.5} />} />
         ) : (
           <ul className="space-y-2">
-            {(belowData?.items ?? []).map(row => {
-              const item = itemMap.get(row.item_id)
-              return (
-                <li key={row.item_id} className="flex items-center justify-between gap-4 rounded-xl border border-border px-4 py-3">
-                  <div>
-                    <p className="text-sm font-medium text-ink">{item?.name ?? '—'}</p>
-                    <p className="text-xs capitalize text-text-muted">{item?.category ?? '—'}</p>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-sm font-semibold text-critical">
-                      {row.on_hand.toLocaleString()} {item?.base_unit}
+            {belowRows.map(row => (
+              <li key={row.item_id} className="flex items-center justify-between gap-4 rounded-xl border border-border px-4 py-3">
+                <div>
+                  <p className="text-sm font-medium text-ink">{row.name}</p>
+                  <p className="text-xs capitalize text-text-muted">{row.category}</p>
+                </div>
+                <div className="text-right">
+                  <p className="text-sm font-semibold text-critical">
+                    {row.on_hand.toLocaleString()} {row.base_unit}
+                  </p>
+                  {row.reorder_level != null && (
+                    <p className="text-xs text-text-muted">
+                      Reorder at {row.reorder_level.toLocaleString()}
                     </p>
-                    {item?.reorder_level != null && (
-                      <p className="text-xs text-text-muted">
-                        Reorder at {item.reorder_level.toLocaleString()}
-                      </p>
-                    )}
-                  </div>
-                </li>
-              )
-            })}
+                  )}
+                </div>
+              </li>
+            ))}
           </ul>
         )}
       </Card>
@@ -108,23 +104,22 @@ export default function RecommendationsPage() {
         ) : (
           <ul className="space-y-2">
             {nearExpiry.map(row => {
-              const item = itemMap.get(row.item_id)
               const days = daysUntil(row.earliest_expiry!)
               return (
                 <li key={row.item_id} className="flex items-center justify-between gap-4 rounded-xl border border-border px-4 py-3">
                   <div>
-                    <p className="text-sm font-medium text-ink">{item?.name ?? '—'}</p>
+                    <p className="text-sm font-medium text-ink">{row.name}</p>
                     <p className="text-xs text-text-muted">{row.earliest_expiry}</p>
                   </div>
                   <div className="text-right">
                     <p className={cn(
                       'text-sm font-semibold',
-                      days <= 0 ? 'text-critical' : days <= 7 ? 'text-critical' : 'text-warning-text',
+                      days <= 7 ? 'text-critical' : 'text-warning-text',
                     )}>
                       {days <= 0 ? 'Expired' : `${days}d`}
                     </p>
                     <p className="text-xs text-text-muted">
-                      {row.on_hand.toLocaleString()} {item?.base_unit}
+                      {row.on_hand.toLocaleString()} {row.base_unit}
                     </p>
                   </div>
                 </li>

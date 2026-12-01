@@ -1,4 +1,4 @@
 export interface CursorPage<T> {
-  items: T[]
+  data: T[]
   next_cursor: string | null
 }
