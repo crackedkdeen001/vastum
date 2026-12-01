@@ -65,6 +65,7 @@ Tests are grouped by category. Run one group with `uv run pytest tests/<group>`.
 | `tests/analytics/` | Analytics views (BE-VIEW-01, 03…07, 09…11) with hand-computed DA-MET numbers, reversals netted out, Lagos-day boundaries, FEFO expiry risk and expired-on-shelf (BE-RULE-09), stockouts (BE-RULE-10), tenancy, the analyst role (reads views, denied base tables), the analytics and dashboard-config APIs (BE-API-20…23, 31), BE-AC-03 and BE-AC-05 | 89 |
 | `tests/seed/` | Seed generator: parameter-file loader and its errors, the pure simulation (determinism, drivers, noise, lead times, shelf life, ordering, panic buying, other waste, DA-SYN-08 calibration), the generator through the real ledger (counts, roles, plan-vs-ledger agreement, no negative batches, determinism), reset and the run-twice guard, the CLI, validation helpers, the three planted stories (BE-SEED-01…05, DA-SYN) | 80 |
 | `tests/ai/` | AI job: forecast methods, the four rules with hand-computed numbers, the explanation guard and call cap (fake model), the job (de-duplication, 7-day cooldown, as-of date, job record, failures, tenancy, agreement with `vw_expiry_risk`), the forecast, recommendation and AI-run APIs, the sync pull's recommendations, the nightly schedule and CLI (BE-AI-01…08, BE-API-24…27, 39, BE-AC-06) | 81 |
+| `tests/admin/` | Facility details, the user list and role/active changes with the last-admin guard, the invite list (BE-API-40…43) | 34 |
 | `tests/imports/` | File import: reading CSV and spreadsheets, mapping and suggestions, row parsing, upload, preview, commit, duplicates (BE-IMP, BE-API-28…30a, BE-AC-08) | 122 |
 | `tests/support/` | Shared helpers, not tests: `factories.py`, `ledger_helpers.py`, `invite_helpers.py`, `sync_helpers.py`, `import_helpers.py`, `analytics_helpers.py`, `ai_helpers.py` | — |
 
@@ -586,6 +587,18 @@ Built ahead of Phases 4–6 because it only needs the ledger.
 - **Stock and safety:** stock was correct, an overlapping sync got 409, and the password appeared 0 times in the server log.
 
 **Local testing note:** local Postgres trusts `localhost` (any password works), so failure tests turn the role's login off instead of changing its password.
+
+## Admin gaps: facility details, user management, invite list ✅
+
+**Why:** the admin screens need to show and edit the facility, list and manage users (the only way to promote someone to admin, since invites are logger/viewer only), and list invites. Password reset stays out for now.
+
+**Spec additions (BE-API):**
+- **BE-API-40** `GET /facility` (all roles) and `PATCH /facility` (admin): name, state, lga, system_code. Timezone and currency stay fixed (Africa/Lagos, NGN).
+- **BE-API-41** `GET /users` (admin): the facility's users, active and inactive, by name; filters `role`, `is_active`; paginated.
+- **BE-API-42** `PATCH /users/{id}` (admin): `role` (admin, logger, viewer) and/or `is_active`. A change that would leave the facility without an active admin is refused with 409 **`LAST_ADMIN`** (new error code). The facility's active admins are locked while checking, so two admins cannot demote each other at the same moment. A deactivated user's tokens stop working at once and they cannot log in.
+- **BE-API-43** `GET /users/invites` (admin): invitations newest first with their status (PENDING, ACCEPTED, EXPIRED, REVOKED), `?status=` filter, paginated. Never includes the link or token.
+
+**Tests first (`tests/admin/`):** facility read/update, validation, permissions, tenancy; user list, filters, paging; role changes, promotion to admin, deactivation and reactivation (tokens and login), the last-admin guard (self-demotion, self-deactivation, two admins); invite list statuses, filter, paging, tenancy, permissions, no tokens.
 
 ## Phase 9: Acceptance pass ⬜
 

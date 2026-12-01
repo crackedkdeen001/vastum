@@ -112,6 +112,10 @@ All paths are under /api/v1. All endpoints except auth require a bearer access t
 | BE-API-05a | GET /auth/invites/{token} | — | email, role, full\_name, facility\_name, expires\_at for the accept page. INVITE\_INVALID (unknown, used or revoked) or INVITE\_EXPIRED | Public |
 | BE-API-05b | POST /auth/accept-invite | token, password, full\_name (required if the invite has none) | user, access\_token, refresh\_token. Creates the user with the invited role in the inviting facility; the link is single-use | Public |
 | BE-API-05c | GET /users/invites/{id} | — | invitation: email, role, status (PENDING / ACCEPTED / EXPIRED / REVOKED), expires\_at. Never includes the link or token | Admin |
+| BE-API-40 | GET /facility; PATCH /facility | PATCH: name, state, lga, system\_code (at least one; name cannot be cleared). Timezone and currency are fixed | facility | GET all; PATCH Admin |
+| BE-API-41 | GET /users | Filters: role, is\_active. Paginated, by name | The facility's users, active and inactive (BE-DM-03, never the password hash) | Admin |
+| BE-API-42 | PATCH /users/{id} | role (admin, logger, viewer) and/or is\_active | user. The only way to make someone an admin. 409 LAST\_ADMIN when the change would leave the facility without an active admin (the facility's active admins are locked while checking, so two admins cannot demote each other at once). A deactivated user's tokens stop working at once and they cannot log in | Admin |
+| BE-API-43 | GET /users/invites | Filter: status (PENDING, ACCEPTED, EXPIRED, REVOKED). Paginated, newest first | invitations as BE-API-05c. Never includes the link or token | Admin |
 | BE-API-06 | GET, POST /departments; PATCH /departments/{id} | name, is\_active | department | GET all; write Admin |
 | BE-API-07 | GET, POST /items; PATCH /items/{id} | item fields (BE-DM-04); GET supports ?search=&category= | item | GET all; write Admin |
 | BE-API-08 | GET, POST /suppliers; PATCH /suppliers/{id} | name, phone | supplier | GET all; write Admin |
@@ -158,7 +162,7 @@ All paths are under /api/v1. All endpoints except auth require a bearer access t
 | BE-API-35 | POST /connections/{id}/sync | — | sync\_run (RUNNING; starts now and runs BE-IMP-09 to 12 in the background). 409 if a sync is already running for the connection | Admin |
 | BE-API-36 | GET /connections/{id}/runs | paginated | sync\_run list, newest first | Admin |
 
-**Error codes:** VALIDATION\_ERROR, UNAUTHORISED, FORBIDDEN, NOT\_FOUND, INSUFFICIENT\_STOCK, EXPIRY\_REQUIRED, REASON\_REQUIRED, INVALID\_REFERENCE, ALREADY\_REVERSED, REVERSAL\_WINDOW\_CLOSED, IMPORT\_MAPPING\_INVALID, CONNECTION\_FAILED, NOT\_READ\_ONLY, INVITE\_INVALID, INVITE\_EXPIRED.
+**Error codes:** VALIDATION\_ERROR, UNAUTHORISED, FORBIDDEN, NOT\_FOUND, INSUFFICIENT\_STOCK, EXPIRY\_REQUIRED, REASON\_REQUIRED, INVALID\_REFERENCE, ALREADY\_REVERSED, REVERSAL\_WINDOW\_CLOSED, IMPORT\_MAPPING\_INVALID, CONNECTION\_FAILED, NOT\_READ\_ONLY, INVITE\_INVALID, INVITE\_EXPIRED, LAST\_ADMIN.
 
 ## BE-MAIL. Outgoing email
 
