@@ -201,20 +201,26 @@ class ModelExplainer:
         return (*checked, True)
 
 
+def gemini_config():
+    """JSON output in the reply shape. No thinking budget: current models refuse
+    thinking_budget=0 (400 INVALID_ARGUMENT)."""
+    from google.genai import types
+
+    return types.GenerateContentConfig(
+        response_mime_type="application/json", temperature=0.2, max_output_tokens=400,
+        response_schema={"type": "object", "required": ["title", "explanation"],
+                         "properties": {"title": {"type": "string"},
+                                        "explanation": {"type": "string"}}})
+
+
 def make_explainer(settings: Settings) -> ModelExplainer | None:
     """A Gemini-backed explainer, or None (templates only) without an API key."""
     if not settings.gemini_api_key:
         return None
     from google import genai
-    from google.genai import types
 
     client = genai.Client(api_key=settings.gemini_api_key)
-    config = types.GenerateContentConfig(
-        response_mime_type="application/json", temperature=0.2, max_output_tokens=400,
-        response_schema={"type": "object", "required": ["title", "explanation"],
-                         "properties": {"title": {"type": "string"},
-                                        "explanation": {"type": "string"}}},
-        thinking_config=types.ThinkingConfig(thinking_budget=0))
+    config = gemini_config()
 
     async def generate(prompt: str) -> str:
         response = await client.aio.models.generate_content(

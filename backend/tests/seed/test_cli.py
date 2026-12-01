@@ -1,5 +1,6 @@
 """`python -m app.seed.cli`: arguments, the run-twice guard, --reset and the summary."""
-from datetime import date
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 from sqlalchemy import func, select
@@ -20,13 +21,27 @@ def test_be_seed_cli_parses_seed_range_items_and_reset():
         42, date(2019, 1, 1), date(2019, 1, 14), 4, True)
 
 
-def test_be_seed_cli_defaults_to_the_full_official_timeline():
+def test_be_seed_cli_defaults_from_2018_up_to_yesterday():
+    # Arrange: yesterday is the last complete Lagos day, so no seeded event is in the future
+    yesterday = datetime.now(ZoneInfo("Africa/Lagos")).date() - timedelta(days=1)
+
     # Act
     args = cli.parse_args([])
 
     # Assert
     assert (args.seed, args.start, args.end, args.items, args.reset) == (
-        42, date(2018, 1, 1), date(2024, 12, 31), None, False)
+        42, date(2018, 1, 1), yesterday, None, False)
+
+
+def test_be_seed_cli_refuses_an_end_date_from_today_on(capsys):
+    # Arrange
+    today = datetime.now(ZoneInfo("Africa/Lagos")).date()
+
+    # Act / Assert
+    with pytest.raises(SystemExit) as exc:
+        cli.parse_args(["--to", today.isoformat()])
+    assert exc.value.code == 2
+    assert "yesterday" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("argv", [

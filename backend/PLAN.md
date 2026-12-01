@@ -19,9 +19,9 @@ _Last updated: 2026-12-01_
 | 6 | AI job: forecasts, recommendations, Gemini text | BE-AI-01…08 · BE-API-24…27, 39 · BE-DM-09, 10, 17 · BE-VIEW-08, 10 · BE-AC-06 | ✅ Done (branch `backend/phase-6`) |
 | 7 | File import (CSV / spreadsheet) | BE-IMP-01…06 · BE-API-28…30, 30a · BE-DM-08 | ✅ Done (branch `backend/phase-7`) |
 | 8 | Direct database link (PostgreSQL / MySQL, scheduled sync) | BE-DM-13/14 · BE-IMP-07…13 · BE-API-32…36 · BE-AC-09…11 | ✅ Done (branch `backend/phase-8`, not committed) |
-| 9 | Acceptance pass | BE-AC-01…11 | ⬜ To do |
+| 9 | Acceptance pass, seed up to yesterday, end-to-end script | BE-AC-01…11 · BE-SEED-02 | ✅ Done (branch `backend/phase-9`) |
 
-**Tests:** 727 passing (Phases 0–8). See [Test layout](#test-layout).
+**Tests:** 767 passing (Phases 0–9 and the admin gaps), plus the live end-to-end script (93 checks).
 
 ---
 
@@ -65,6 +65,7 @@ Tests are grouped by category. Run one group with `uv run pytest tests/<group>`.
 | `tests/analytics/` | Analytics views (BE-VIEW-01, 03…07, 09…11) with hand-computed DA-MET numbers, reversals netted out, Lagos-day boundaries, FEFO expiry risk and expired-on-shelf (BE-RULE-09), stockouts (BE-RULE-10), tenancy, the analyst role (reads views, denied base tables), the analytics and dashboard-config APIs (BE-API-20…23, 31), BE-AC-03 and BE-AC-05 | 89 |
 | `tests/seed/` | Seed generator: parameter-file loader and its errors, the pure simulation (determinism, drivers, noise, lead times, shelf life, ordering, panic buying, other waste, DA-SYN-08 calibration), the generator through the real ledger (counts, roles, plan-vs-ledger agreement, no negative batches, determinism), reset and the run-twice guard, the CLI, validation helpers, the three planted stories (BE-SEED-01…05, DA-SYN) | 80 |
 | `tests/ai/` | AI job: forecast methods, the four rules with hand-computed numbers, the explanation guard and call cap (fake model), the job (de-duplication, 7-day cooldown, as-of date, job record, failures, tenancy, agreement with `vw_expiry_risk`), the forecast, recommendation and AI-run APIs, the sync pull's recommendations, the nightly schedule and CLI (BE-AI-01…08, BE-API-24…27, 39, BE-AC-06) | 81 |
+| `tests/acceptance/` | Acceptance criteria not covered elsewhere: BE-AC-07 (a viewer gets FORBIDDEN on every write route, read from the app). See the Phase 9 map for the others | 1 |
 | `tests/admin/` | Facility details, the user list and role/active changes with the last-admin guard, the invite list (BE-API-40…43) | 34 |
 | `tests/imports/` | File import: reading CSV and spreadsheets, mapping and suggestions, row parsing, upload, preview, commit, duplicates (BE-IMP, BE-API-28…30a, BE-AC-08) | 122 |
 | `tests/support/` | Shared helpers, not tests: `factories.py`, `ledger_helpers.py`, `invite_helpers.py`, `sync_helpers.py`, `import_helpers.py`, `analytics_helpers.py`, `ai_helpers.py` | — |
@@ -600,20 +601,29 @@ Built ahead of Phases 4–6 because it only needs the ledger.
 
 **Tests first (`tests/admin/`):** facility read/update, validation, permissions, tenancy; user list, filters, paging; role changes, promotion to admin, deactivation and reactivation (tokens and login), the last-admin guard (self-demotion, self-deactivation, two admins); invite list statuses, filter, paging, tenancy, permissions, no tokens.
 
-## Phase 9: Acceptance pass ⬜
+## Phase 9: Acceptance pass ✅
 
-- `tests/test_acceptance.py` has one test per BE-AC-01…11.
-- BE-AC-06 runs on a small seeded dataset with the LLM stubbed: at least 5 OPEN recommendations, including EXPIRY_RISK, REORDER and WASTE_ANOMALY.
-- Then a full manual run-through:
-  1. seed;
-  2. log events through Swagger;
-  3. push and pull offline events;
-  4. run the AI job;
-  5. import a file;
-  6. link `source_db`;
-  7. deploy the Render Blueprint.
+**Seeded up to yesterday (BE-SEED-02):** `--to` defaults to yesterday (Lagos) and cannot be later: events are stamped during the day (up to 16:00), so seeding today could create future events, which the ledger would re-stamp. Quarters after the drivers file's last one (2024 Q4, where the official data ends) reuse that quarter's drivers and phase; calibration still uses the file's own period. Full run (seed 42, 2018-01-01 to 2026-11-30): about 99,000 events, 0 mismatches, drug expiry 8.4%, Theatre 12.9%, all three stories, 8 minutes. `AI_AS_OF_DATE` is no longer needed for the demo.
 
----
+**Gemini:** the default model is now `gemini-3.5-flash-lite`. `gemini-2.5-flash` is closed to new API keys, and the larger 3.x flash models were overloaded or timing out at test time. The request no longer sends `thinking_budget=0`, which current models refuse (regression test `test_regression_gemini_request_has_no_thinking_budget`).
+
+**Acceptance criteria and their tests:**
+
+| AC | Unit / integration test | End-to-end (`scripts/e2e.py`) |
+|---|---|---|
+| 01 | `tests/ledger/test_idempotency.py` | ✅ |
+| 02 | `tests/ledger/test_usage_waste.py` | ✅ |
+| 03 | `tests/analytics/test_views.py` | ✅ every seeded waste event |
+| 04 | `tests/sync/test_push.py` | ✅ |
+| 05 | `tests/analytics/test_summary_api.py` | ✅ against the raw ledger |
+| 06 | `tests/ai/test_job.py` (small history) | ✅ seeded data, live Gemini |
+| 07 | `tests/acceptance/test_be_ac_07_viewer_writes.py` (every write route, read from the app) | ✅ |
+| 08 | `tests/imports/test_commit.py` | ✅ |
+| 09 | `tests/connections/test_connections_api.py` | ✅ |
+| 10 | `tests/connections/test_sync.py` | ✅ |
+| 11 | `tests/connections/test_secrets.py` | ✅ responses and server log |
+
+**End-to-end script:** `uv run python scripts/e2e.py --base-url … --db-url … [--server-log …]` against a running server on a seeded database. It starts from login and covers registration, facility details, invites, users and roles, the catalogue, every event type and rule, offline sync, file import, the database link, analytics, the analyst role, the AI job with Gemini, alerts, health and secrets. Last run: **93/93 passed** (Phase 6 + admin gaps + Phase 9 combined).
 
 ## Open spec gaps
 
@@ -636,5 +646,6 @@ Built ahead of Phases 4–6 because it only needs the ledger.
 - **Blueprint not yet deployed:** the first Render deploy is still unverified. Secrets to set in the dashboard: `CORS_ORIGINS`, `GEMINI_API_KEY`, `DASHBOARD_EMBED_URL`, `ANALYST_DB_PASSWORD`, `CONNECTION_ENCRYPTION_KEY`.
 - **No CI yet:** tests run locally only. Optional: a GitHub Actions workflow with a Postgres service.
 - **SSRF (open, deferred):** the database link connects to any host an admin enters, including internal addresses and Vastum's own database server. Add an address guard (refuse internal addresses after DNS resolution; always refuse Vastum's own database) before real hospitals use it.
-- **Demo date vs today:** the seeded ledger ends 2024-12-31, but the app's "today" is the real date. Set `AI_AS_OF_DATE=2024-12-31` so the AI analyses the end of the demo period. Analytics snapshots (`vw_expiry_risk`, near-expiry and below-reorder counts) still use today, so every seeded batch shows as expired there. Options: seed up to the current date, or add an as-of date to those views.
+- **Demo date:** ✅ resolved: the seed runs up to yesterday, so analytics and the AI both work as of today. Re-seed (`--reset`) before a demo to bring the data up to date.
+- **Gemini key:** never commit it; set `GEMINI_API_KEY` in Render's dashboard. The key used in development was shared in chat, so rotate it before going live.
 - **Inputs from the data analyst:** DA-MOD forecast settings (Phase 6), DA-SYN parameter files (Phase 5, placeholders until then), and the dashboard embed URL (Phase 4).

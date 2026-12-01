@@ -1,6 +1,8 @@
 """Seed the demo facility (BE-SEED). Uses DATABASE_URL.
 
-    uv run python -m app.seed.cli --seed 42 [--reset] [--from 2018-01-01 --to 2024-12-31]
+    uv run python -m app.seed.cli --seed 42 [--reset] [--from 2018-01-01 --to YYYY-MM-DD]
+
+--to defaults to yesterday (Lagos). Quarters after the drivers file's last one reuse it.
                                   [--items N] [--params DIR]
 
 --reset    deletes ONLY the demo facility ("Demo General Hospital, Lagos") and its data
@@ -14,7 +16,8 @@ import argparse
 import asyncio
 import sys
 import time
-from datetime import UTC, date, datetime
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -29,7 +32,14 @@ from app.seed.validation import (
     stockout_days,
 )
 
-DEFAULT_START, DEFAULT_END = date(2018, 1, 1), date(2024, 12, 31)
+DEFAULT_START = date(2018, 1, 1)
+LAGOS = ZoneInfo("Africa/Lagos")
+
+
+def _yesterday() -> date:
+    """The last complete Lagos day: events are stamped up to 16:00, so seeding today could
+    create events in the future, which the ledger would re-stamp (BE-SYNC-06)."""
+    return datetime.now(LAGOS).date() - timedelta(days=1)
 
 
 def _date(value: str) -> date:
@@ -53,15 +63,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--reset", action="store_true",
                         help="delete the demo facility and its data first")
     parser.add_argument("--from", dest="start", type=_date, default=DEFAULT_START)
-    parser.add_argument("--to", dest="end", type=_date, default=DEFAULT_END)
+    parser.add_argument("--to", dest="end", type=_date, default=None,
+                        help="last day (default: yesterday, Lagos)")
     parser.add_argument("--items", type=_positive, default=None,
                         help="use only N items (round-robin across driver groups)")
     parser.add_argument("--params", default=None, help="folder with the DA-SYN CSV files")
     args = parser.parse_args(argv)
+    yesterday = _yesterday()
+    if args.end is None:
+        args.end = yesterday
     if args.end < args.start:
         parser.error("--to must not be before --from")
-    if args.end >= datetime.now(UTC).date():
-        parser.error("--to must be in the past (seed data is history)")
+    if args.end > yesterday:
+        parser.error(f"--to must be yesterday ({yesterday}) or earlier: seed data is history")
     return args
 
 
