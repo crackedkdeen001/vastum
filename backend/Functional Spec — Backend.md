@@ -240,10 +240,10 @@ One job runs nightly at 02:00 Africa/Lagos and on demand (BE-API-27). Steps run 
 
 | ID | Requirement |
 | --- | --- |
-| BE-SEED-01 | A command creates one demo facility ("Demo General Hospital, Lagos", system\_code NGA-R01 unless the analyst picks another Nigerian region), 5 departments (Emergency, Pharmacy, Theatre, Maternity, Male Ward), 3 users (one per role) and 40–60 items across all categories |
+| BE-SEED-01 | A command creates one demo facility ("Demo General Hospital, Lagos", system\_code NGA-R01 unless the analyst picks another Nigerian region), 5 departments (Emergency, Pharmacy, Theatre, Maternity, Male Ward), 3 users (one per role) and 40–60 items across all categories. Command: `python -m app.seed.cli --seed 42 [--reset] [--from --to] [--items N]`. It refuses to run when the demo facility exists unless `--reset` is given. `--reset` deletes only the demo facility's rows, in one transaction that disables and then re-enables the stock\_event immutability trigger |
 | BE-SEED-02 | It generates stock events from 2018-01-01 to 2024-12-31 (matching the official dataset) using the Data Analysis spec parameters (DA-SYN): prices, base volumes, the quarterly demand drivers from the official regional data, pandemic-phase lead times and ordering behaviour, and waste patterns. Generation must run in minutes; if it does not, reduce the catalogue before the timespan |
-| BE-SEED-03 | Events go through the same validation as real events (BE-RULE-05), so seeded data is internally consistent |
-| BE-SEED-04 | The generator is deterministic from a seed value, so every teammate gets identical data |
+| BE-SEED-03 | Events go through the same validation as real events (BE-RULE-05), so seeded data is internally consistent. Seeded events are stored with source IMPORT and client\_device\_id `seed-<seed>`. The only REJECTED rows are the planted USAGE attempts refused with INSUFFICIENT\_STOCK (the stockouts, BE-RULE-10) |
+| BE-SEED-04 | The generator is deterministic from a seed value, so every teammate gets identical data: event, facility, department, user and item ids are uuid5 values derived from the seed. Batch ids are assigned by the ledger; batch numbers are deterministic |
 | BE-SEED-05 | It plants the three DA-SYN-10 stories for the demo: Acute Pandemic stockouts of respiratory items, a Recovery-phase expiry pile-up from panic-buying, and a theatre surge as the elective backlog clears |
 
 ## BE-AC. Acceptance criteria
