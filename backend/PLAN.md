@@ -3,7 +3,7 @@
 The phased build plan for the backend, showing what is done and what is still to do.
 Requirements live in [`Functional Spec — Backend.md`](./Functional%20Spec%20—%20Backend.md) (IDs `BE-*`), with metric formulas in the Data Analysis spec (`DA-MET`). If the plan and a spec disagree, the spec wins.
 
-_Last updated: 2026-11-29_
+_Last updated: 2026-12-01_
 
 ## Status at a glance
 
@@ -14,14 +14,14 @@ _Last updated: 2026-11-29_
 | 2 | Ledger: batches, stock events, rules, stock API | BE-DM-06/07 · BE-RULE-01…06, 08 · BE-API-10…15 · BE-VIEW-02 | ✅ Done (committed on `backend/phase-2`, not pushed) |
 | 2b | Invites by email (Resend) with outbox, retries and backoff | BE-API-05, 05a–c · BE-DM-15/16 · BE-MAIL-01…08 | ✅ Done (branch `backend/phase-2b`, not committed) |
 | 3 | Offline sync: push, pull, late events, clock skew, alerts | BE-SYNC-01…07 · BE-RULE-07 · BE-AUTH-04 · BE-DM-11 · BE-API-37/38 | ✅ Done (branch `backend/phase-3`, not committed) |
-| 4 | Analytics views and API, analyst read-only role | BE-VIEW-01…09 · BE-API-20…23, 31 · BE-RULE-09, 10 | ⬜ To do |
+| 4 | Analytics views and API, analyst read-only role | BE-VIEW-01…07, 09…11 · BE-API-20…23, 31 · BE-RULE-09, 10 · BE-AC-03, 05 | ✅ Done (worktree, not committed) |
 | 5 | Seed generator (placeholder DA-SYN params) | BE-SEED-01…05 | ⬜ To do |
 | 6 | AI job: forecasts, recommendations, Gemini text | BE-AI-01…07 · BE-API-24…27 | ⬜ To do |
 | 7 | File import (CSV / spreadsheet) | BE-IMP-01…06 · BE-API-28…30, 30a · BE-DM-08 | ✅ Done (branch `backend/phase-7`) |
 | 8 | Direct database link (PostgreSQL / MySQL, scheduled sync) | BE-DM-13/14 · BE-IMP-07…13 · BE-API-32…36 · BE-AC-09…11 | ✅ Done (branch `backend/phase-8`, not committed) |
 | 9 | Acceptance pass | BE-AC-01…11 | ⬜ To do |
 
-**Tests:** 478 passing (Phases 0–3, 7 and 8). See [Test layout](#test-layout).
+**Tests:** 566 passing (Phases 0–4, 7 and 8). See [Test layout](#test-layout).
 
 ---
 
@@ -62,8 +62,9 @@ Tests are grouped by category. Run one group with `uv run pytest tests/<group>`.
 | `tests/sync/` | Offline sync: push, pull and cursor paging, late events and conflicts, clock skew (BE-SYNC, BE-RULE-07, BE-AC-04) | 36 |
 | `tests/alerts/` | Admin alert list and mark-as-read (BE-API-37/38) | 5 |
 | `tests/connections/` | Database link: PostgreSQL adapter (real `source_db`), MySQL adapter (fake driver), API, syncs, failures and recovery, secrets never exposed, CLI (BE-IMP-07…13, BE-AC-09…11) | 50 |
+| `tests/analytics/` | Analytics views (BE-VIEW-01, 03…07, 09…11) with hand-computed DA-MET numbers, reversals netted out, Lagos-day boundaries, FEFO expiry risk and expired-on-shelf (BE-RULE-09), stockouts (BE-RULE-10), tenancy, the analyst role (reads views, denied base tables), the analytics and dashboard-config APIs (BE-API-20…23, 31), BE-AC-03 and BE-AC-05 | 89 |
 | `tests/imports/` | File import: reading CSV and spreadsheets, mapping and suggestions, row parsing, upload, preview, commit, duplicates (BE-IMP, BE-API-28…30a, BE-AC-08) | 122 |
-| `tests/support/` | Shared helpers, not tests: `factories.py`, `ledger_helpers.py`, `invite_helpers.py`, `email_fakes.py`, `sync_helpers.py`, `import_helpers.py` | — |
+| `tests/support/` | Shared helpers, not tests: `factories.py`, `ledger_helpers.py`, `invite_helpers.py`, `email_fakes.py`, `sync_helpers.py`, `import_helpers.py`, `analytics_helpers.py` | — |
 
 New tests go in the folder for their category. Regression tests are named `test_regression_*` and sit next to the feature they guard.
 
@@ -302,12 +303,75 @@ Deploying to Render is covered in [`README.md`](./README.md#deploy-on-render).
 - **Out-of-order commit.** Transaction A took sequence 26 and B a higher one. B committed first, and a pull ran while A was still open. That pull returned only B. The next pull returned A, and the one after returned nothing.
 - Migration 0004 downgrades and upgrades cleanly.
 
-## Phase 4: Analytics views and API ⬜
+## Phase 4: Analytics views and API ✅
 
-- **Views** (one migration, following the DA-MET formulas): `vw_event_valued` (the base), `vw_stock_on_hand`, `vw_spend_monthly`, `vw_waste_detail`, `vw_usage_weekly`, `vw_expiry_risk`, `vw_stockouts`, `vw_recommendations`, `vw_facility_quarterly` (`"2020 Q2"` format, joined on `system_code`).
-- **API:** `/analytics/summary`, `/analytics/waste?group_by=`, `/analytics/trend?interval=`, `/analytics/expiry-risk?days=`, `/config/dashboard`.
-- **`analyst_ro` role:** SELECT on the `vw_*` views only. It is created only when `ANALYST_DB_PASSWORD` is set. On Render, a missing CREATEROLE privilege logs a warning instead of crashing, and the analyst connects with the external URL plus `sslmode=require`.
-- **Tests:** BE-AC-03 (waste value), BE-AC-05 (API totals equal view totals), stockout counting (RULE-10), expired-on-shelf (RULE-09).
+**Plan (all built):**
+- **Migration `0008_analytics`** (after `0007_invite_links`). Every view reads `ledger_effective_event` (ACCEPTED, reversals netted out), and every date is an Africa/Lagos date:
+  - `vw_event_valued` (BE-VIEW-01), the base: event fields, item name and category, department name, batch expiry and unit cost, `value_kobo` = quantity × batch unit cost, `signed_qty`, `lagos_date`.
+  - `vw_spend_monthly` (BE-VIEW-03): item × department × month, with spend, usage and waste quantities and values.
+  - `vw_waste_detail` (BE-VIEW-04): one row per WASTE event, with value and `weight_grams`.
+  - `vw_usage_weekly` (BE-VIEW-05): item × Monday-start week, **dense** (zero weeks included) from the item's first event to the current week, because forecasting needs the zeros.
+  - `vw_weekly_use_projection` (new helper view): the weekly use that expiry risk projects with. Until Phase 6 it is the **average weekly usage of the last 8 complete weeks**. Phase 6 replaces only this view (same columns) to read the forecast.
+  - `vw_expiry_risk` (BE-VIEW-06): batches with stock and an expiry date. Projected use is consumed in FEFO order across the item's batches, with a window-function form of the FEFO recurrence. Expired-on-shelf stock (BE-RULE-09) is fully at risk.
+  - `vw_stockouts` (BE-VIEW-07): one row per item-day per BE-RULE-10 (a USAGE rejected with `INSUFFICIENT_STOCK`, or an outflow that leaves the item's running on-hand ≤ 0).
+  - `vw_item_stock` (new helper view): one row per item with on-hand and `reorder_level`, so DA-MET-07 can be computed from views alone (the analyst can't read `item`).
+  - `vw_facility_quarterly` (BE-VIEW-09): category × department × quarter, `year_quarter` like `"2020 Q2"`, plus `facility.system_code`.
+  - `vw_recommendations` (BE-VIEW-08) waits for Phase 6, which creates its table.
+  - An index on `stock_event (facility_id, Lagos date)` so period filters are index range scans. Check `EXPLAIN` at volume.
+- **`analyst_ro`** (`app/services/analyst_role.py`, called by the migration): created only when `ANALYST_DB_PASSWORD` is set. It gets LOGIN, `default_transaction_read_only`, CONNECT and schema USAGE, and SELECT on every `vw_*` view, with no grants on the base tables. A database user without CREATEROLE logs a warning, and the migration carries on. The same function can be re-run by later migrations that add views.
+- **API** (`app/services/analytics.py` queries the views only, `app/api/v1/analytics.py`), all roles, tenant-scoped:
+  - `GET /analytics/summary?from=&to=` (BE-API-20)
+  - `GET /analytics/waste?from=&to=&group_by=item|category|department|reason|month` (BE-API-21)
+  - `GET /analytics/trend?from=&to=&interval=week|month` (BE-API-22), with zero rows for empty periods
+  - `GET /analytics/expiry-risk?days=30|60|90` (BE-API-23)
+  - `GET /config/dashboard` (BE-API-31)
+  - `from > to`, or a value outside the enums, returns 422 `VALIDATION_ERROR`.
+- **Tests** (`tests/analytics/`): each DA-MET formula with hand-computed numbers, reversals netted out, the 23:30 UTC Lagos-day boundary, tenancy, empty periods return zeros, BE-AC-03, BE-AC-05, BE-RULE-09/10, the FEFO projection, and the analyst role (it can read the views, and gets a permission error on the base tables).
+
+**Built:**
+- Migration `0008_analytics` (revises `0007_invite_links`): the views above plus `ix_event_facility_lagos_date` on `stock_event (facility_id, (occurred_at AT TIME ZONE 'Africa/Lagos')::date)`. It downgrades and upgrades cleanly. The downgrade leaves the `analyst_ro` role in place, because roles are cluster-wide.
+- `app/services/analyst_role.py`: `provision_analyst_role(conn, password)`.
+  - The password is sent as a bound parameter and quoted by the server (`quote_literal`), never spliced into SQL text.
+  - On an existing role, it updates the password, the read-only default and the grants.
+  - Each optional step that fails on privileges logs a warning and carries on.
+- `app/services/analytics.py` (views only) and `app/api/v1/analytics.py`, with response models in `app/schemas/analytics.py`:
+  - `GET /analytics/summary`, `/analytics/waste`, `/analytics/trend` and `/analytics/expiry-risk`.
+  - `GET /config/dashboard`: `{embed_url}`, or null when it isn't set.
+- Spec: BE-API-20…23 and 31 response details; BE-VIEW intro (`analyst_ro`); BE-VIEW-01/03/05/06/07/09 clarified; new BE-VIEW-10 `vw_weekly_use_projection` and BE-VIEW-11 `vw_item_stock`.
+
+**Decisions:**
+- `waste_rate` is a fraction from 0 to 1. `usage_value_kobo` is also returned, so the rate can be checked.
+- Near expiry and below reorder are current figures, not figures for the period.
+- Inactive items are never "below reorder".
+- `vw_expiry_risk` leaves out batches without an expiry date.
+- Projected use is rounded down to whole units: floor(weekly use × days ÷ 7). Expiry on today counts as 0 days of use.
+- The interim weekly use always divides by 8, even for items newer than 8 weeks.
+- Stockouts use the item's running on-hand across all batches, in `(occurred_at, sync_seq, id)` order. Only an outflow (`signed_qty` < 0) can "reach" zero.
+- A stockout day is credited to the department of the day's first triggering event, so department totals add up to M4.
+- `vw_facility_quarterly` names its money columns `waste_value_kobo` and `spend_kobo`.
+- The analytics endpoints aren't paginated. They return bounded report rows, and a trend is capped at 1,000 periods.
+- `days` defaults to 30.
+
+**Regressions fixed:**
+- `/analytics/trend` returned a 500 for months near the end of the calendar (December 9999 overflowed Python `date`), and would build unbounded series for huge ranges. It now stops at the calendar end and refuses more than 1,000 periods with a 422.
+
+**Performance (156k events, 50 items, 4,600 batches, local PG 18):**
+- Period queries (spend, usage, waste, trend over 7 years weekly) use the new index: 5–55 ms.
+- The snapshot views take about 0.3–0.8 s each:
+  - stockouts, which need the full running balance;
+  - `vw_stock_on_hand`-based `vw_item_stock` and `vw_expiry_risk`, which derive on-hand per batch;
+  - `vw_facility_quarterly`.
+- `/analytics/summary` is about 1–1.5 s at this volume. An index for the stockout window ordering was tried, and the planner ignored it.
+- If the seeded volume makes this too slow, materialise the snapshot views after the nightly AI job.
+
+**Verified live:**
+- `alembic upgrade` with `ANALYST_DB_PASSWORD` set created `analyst_ro`.
+- A real login as `analyst_ro` read `vw_event_valued`, got `permission denied` on `stock_event` and `item`, and showed `default_transaction_read_only = on`.
+- The role was then removed again.
+
+**Phase 6 follow-ups:**
+- `CREATE OR REPLACE VIEW vw_weekly_use_projection` to read the forecast. Keep the columns `facility_id, item_id, item_name, weekly_use, method`, and fall back to the 8-week average for items without a forecast.
+- Add `vw_recommendations` (BE-VIEW-08), then re-run `provision_analyst_role` in that migration so `analyst_ro` can read the new view.
 
 ## Phase 5: Seed generator ⬜
 
